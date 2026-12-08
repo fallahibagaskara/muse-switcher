@@ -162,7 +162,7 @@ export interface MuseDesktopApi {
   }>;
   importPlainBackup: () => Promise<{
     snapshot: ManagerSnapshot;
-    summary: { addedAccounts: number; cookieCount: number } | null;
+    summary: { addedAccounts: number; cookieCount: number; skippedDuplicates: number } | null;
   }>;
   importLegacyChromeExport: () => Promise<{ snapshot: ManagerSnapshot; imported: number }>;
   testWebDav: (cfg: WebDavConfig) => Promise<WebDavTestResult>;

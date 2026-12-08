@@ -2961,8 +2961,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let backup = try JSONDecoder().decode(PlainCookieBackup.self, from: raw)
         guard !backup.accounts.isEmpty else { throw AppError("No accounts in this backup file") }
         var added = 0
+        var skipped = 0
         var cookieCount = 0
+        var knownAliases = Set(store.accounts.map { $0.alias.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var knownEmails = Set(store.accounts.compactMap { $0.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         for item in backup.accounts {
+          let aliasKey = item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          let emailKey = item.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          var isDuplicate = knownAliases.contains(aliasKey)
+          if let emailKey = emailKey, knownEmails.contains(emailKey) { isDuplicate = true }
+          if isDuplicate {
+            skipped += 1
+            continue
+          }
+          knownAliases.insert(aliasKey)
+          if let emailKey = emailKey { knownEmails.insert(emailKey) }
           let id = UUID().uuidString.lowercased()
           let exp = summarizeCookieExpiry(item.cookies)
           store.accounts.append(MuseAccountRecord(
@@ -2975,13 +2988,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           added += 1
           if !item.cookies.isEmpty { cookieCount += await writeCookies(item.cookies, toAccountId: id) }
         }
-        notice = "Imported \(added) account(s) with \(cookieCount) cookies"
+        notice = "Imported \(added) account(s) with \(cookieCount) cookies" + (skipped > 0 ? ", skipped \(skipped) duplicate(s)" : "")
         let snap = persistAndEmit()
         Task { @MainActor [weak self] in
           try? await Task.sleep(nanoseconds: 1_000_000_000)
           await self?.prewarmEligibleColdAccounts()
         }
-        return ["snapshot": try toJsonObj(snap), "summary": ["addedAccounts": added, "cookieCount": cookieCount]]
+        return ["snapshot": try toJsonObj(snap), "summary": ["addedAccounts": added, "cookieCount": cookieCount, "skippedDuplicates": skipped]]
       }
       return ["snapshot": try toJsonObj(makeSnapshot()), "summary": NSNull()]
 
