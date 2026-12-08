@@ -3863,7 +3863,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
         let viewObj = (try? JSONSerialization.jsonObject(with: Data(viewRaw.utf8)) as? [String: Any]) ?? [:]
-        return (true, [
+        let sectionView: [String: Any] = [
           "accountId": accId,
           "section": section,
           "isDialog": (viewObj["isDialog"] as? Bool) ?? false,
@@ -3874,7 +3874,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "actions": (viewObj["actions"] as? [[String: Any]]) ?? [],
           "navTabs": (viewObj["navTabs"] as? [[String: Any]]) ?? [],
           "summaryText": (viewObj["summaryText"] as? String) ?? "",
-        ], nil)
+        ]
+        return (true, sectionView, nil)
 
       case "relay.approvePending":
         guard let accId = params["accountId"] as? String,
