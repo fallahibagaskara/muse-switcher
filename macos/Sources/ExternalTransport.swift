@@ -232,7 +232,7 @@ func executeLocalCliTurn(
       do {
         try proc.run()
       } catch {
-        cont.resume(throwing: AppError("Failed to start local CLI "\(agent.command)": \(error.localizedDescription)"))
+        cont.resume(throwing: AppError("Failed to start local CLI \"\(agent.command)\": \(error.localizedDescription)"))
         return
       }
 

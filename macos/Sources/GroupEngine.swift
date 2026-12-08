@@ -145,14 +145,14 @@ func buildGroupMemberPrompt(
     let ctx = group.sharedContext.trimmingCharacters(in: .whitespacesAndNewlines)
     if !ctx.isEmpty { sys.append("[Shared context]\n\(ctx.prefix(3200))") }
     if !enabledSkills.isEmpty {
-      let lines = enabledSkills.map { "- "\($0.name)": \($0.content)" }.joined(separator: "\n")
+      let lines = enabledSkills.map { "- \"\($0.name)\": \($0.content)" }.joined(separator: "\n")
       sys.append("[Enabled skills]\n\(lines.prefix(4200))")
     }
   }
   if group.workflowMode == "a2a_relay" && hopDepth < group.maxRelayHops {
     let peers = eligible.filter { $0.key != memberKey }.map { "@\($0.alias)" }
     if !peers.isEmpty {
-      sys.append("[A2A relay rules] You are "\(memberAlias)". If you need another member to add to or verify your answer, name them at the end of your reply with \(peers.joined(separator: " / ")) to hand off (\(group.maxRelayHops - hopDepth) hops remaining).")
+      sys.append("[A2A relay rules] You are \"\(memberAlias)\". If you need another member to add to or verify your answer, name them at the end of your reply with \(peers.joined(separator: " / ")) to hand off (\(group.maxRelayHops - hopDepth) hops remaining).")
     }
   }
   if let st = stageInstruction?.trimmingCharacters(in: .whitespacesAndNewlines), !st.isEmpty {
@@ -160,19 +160,19 @@ func buildGroupMemberPrompt(
   }
   let sysPrompt = sys.joined(separator: "\n\n")
   if sysPrompt.isEmpty { return ("", cleanQ, cleanQ) }
-  let combined = [sysPrompt, "[Current question]\n\(cleanQ)", "(Please answer the "Current question" directly; do not repeat the bracketed headings above.)"].joined(separator: "\n\n")
+  let combined = [sysPrompt, "[Current question]\n\(cleanQ)", "(Please answer the \"Current question\" directly; do not repeat the bracketed headings above.)"].joined(separator: "\n\n")
   return (sysPrompt, cleanQ, combined)
 }
 
 func buildReviewStageInstruction(stage: String, draftText: String, draftAuthor: String, critiques: [(String, String)] = []) -> String {
   if stage == "draft" {
-    return "You are responsible for the "Draft proposal" stage: please first provide a clear, actionable first draft or core answer for later cross-review by other members."
+    return "You are responsible for the \"Draft proposal\" stage: please first provide a clear, actionable first draft or core answer for later cross-review by other members."
   }
   if stage == "critique" {
-    return "You are responsible for the "Cross-review" stage. Here is the draft proposal submitted by "\(draftAuthor)":\n---\n\(draftText.prefix(3500))\n---\nPlease focus on gaps, edge-case risks, or areas for improvement, and suggest concrete improvements."
+    return "You are responsible for the \"Cross-review\" stage. Here is the draft proposal submitted by \"\(draftAuthor)\":\n---\n\(draftText.prefix(3500))\n---\nPlease focus on gaps, edge-case risks, or areas for improvement, and suggest concrete improvements."
   }
   let summary = critiques.map { "[Review feedback from \($0.0)]\n\($0.1.prefix(1800))" }.joined(separator: "\n\n")
-  return "You are responsible for the "Final draft" stage. Here is the draft by "\(draftAuthor)" and the review feedback:\n--- Draft ---\n\(draftText.prefix(2500))\n--- Review feedback ---\n\(summary.prefix(4000))\n---\nPlease incorporate the reasonable suggestions and produce the final version."
+  return "You are responsible for the \"Final draft\" stage. Here is the draft by \"\(draftAuthor)\" and the review feedback:\n--- Draft ---\n\(draftText.prefix(2500))\n--- Review feedback ---\n\(summary.prefix(4000))\n---\nPlease incorporate the reasonable suggestions and produce the final version."
 }
 
 func summarizeLatestRound(_ group: GroupChatRecord) -> String? {

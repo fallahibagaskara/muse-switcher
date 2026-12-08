@@ -290,7 +290,7 @@ func downloadAndPrepareAutoUpdate(
     throw AppError("Invalid download URL")
   }
   guard downloadUrl.lowercased().hasSuffix(".zip") else {
-    throw AppError("This release only provides a non-ZIP package. Click "Go to GitHub" to install it manually")
+    throw AppError("This release only provides a non-ZIP package. Click \"Go to GitHub\" to install it manually")
   }
 
   let workDir = FileManager.default.temporaryDirectory
@@ -391,7 +391,7 @@ func downloadAndPrepareAutoUpdate(
     targetAppPath = "/Applications/Muse Switcher.app"
   } else {
     try? FileManager.default.removeItem(at: workDir)
-    throw AppError("No write permission for the current directory. Click "Go to GitHub" to install manually by overwriting it")
+    throw AppError("No write permission for the current directory. Click \"Go to GitHub\" to install manually by overwriting it")
   }
 
   onProgress("installing", 0.96, "Update verified. Replacing and restarting automatically…")

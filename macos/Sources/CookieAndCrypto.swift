@@ -714,13 +714,13 @@ func testWebDavConnection(_ cfg: WebDavConfig) async throws -> WebDavTestResult 
     let (_, resp) = try await URLSession.shared.data(for: req)
     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
     if code == 200 || code == 204 {
-      return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: true, message: "Connected — a sync file already exists in the cloud"
+      return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: true, message: "Connected — a sync file already exists in the cloud")
     }
     if code == 404 {
-      return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: false, message: "Connected — no backup file in the cloud yet (created automatically on upload)"
+      return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: false, message: "Connected — no backup file in the cloud yet (created automatically on upload)")
     }
     if code == 401 || code == 403 {
-      return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "Authentication failed (HTTP \(code)) — please check the username and app password"
+      return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "Authentication failed (HTTP \(code)) — please check the username and app password")
     }
     return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "Server returned HTTP \(code)")
   } catch {
