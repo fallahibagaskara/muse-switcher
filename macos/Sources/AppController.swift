@@ -543,6 +543,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     positionTrafficLights()
   }
 
+  func windowDidEnterFullScreen(_ notification: Notification) {
+    syncFullscreenStateToUI()
+  }
+
+  func windowDidExitFullScreen(_ notification: Notification) {
+    syncFullscreenStateToUI()
+  }
+
+  // In fullscreen macOS hides the traffic lights, so the web UI no longer
+  // needs the 84px left clearance in .topbar — without this the toggle and
+  // brand sit 84px from the left edge instead of docking to the corner.
+  private func syncFullscreenStateToUI() {
+    let value = window.styleMask.contains(.fullScreen) ? "true" : "false"
+    uiWebView?.evaluateJavaScript(
+      "document.documentElement.dataset.fullscreen = '\(value)';",
+      completionHandler: nil
+    )
+  }
+
   // MARK: - WKUIDelegate (Native macOS confirm / alert dialogs for UI WebView)
 
   func webView(
