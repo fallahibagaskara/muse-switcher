@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-private let GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/lucaisgrowing/muse-switcher/releases/latest"
+private let GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/fallahibagaskara/muse-switcher/releases/latest"
 
 func cleanVersionString(_ raw: String) -> String {
   var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,7 +128,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
     let latest = cleanVersionString(tagName)
     let releaseTitle = (obj["name"] as? String) ?? tagName
     let releaseNotes = (obj["body"] as? String) ?? ""
-    let releaseUrl = (obj["html_url"] as? String) ?? "https://github.com/lucaisgrowing/muse-switcher/releases"
+    let releaseUrl = (obj["html_url"] as? String) ?? "https://github.com/fallahibagaskara/muse-switcher/releases"
     let publishedAt = obj["published_at"] as? String
 
     var downloadUrl: String? = nil

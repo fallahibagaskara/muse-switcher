@@ -119,6 +119,13 @@ interface RelayThreadsData {
   title: string;
   threads: RelayThreadItem[];
   navTabs: RelayNavTab[];
+  newSideChatLabel?: string;
+}
+
+interface RelaySectionTab {
+  label: string;
+  href?: string;
+  active?: boolean;
 }
 
 interface RelaySectionItem {
@@ -132,14 +139,17 @@ interface RelaySectionItem {
 interface RelaySectionData {
   accountId: string;
   section: string;
+  isDialog?: boolean;
   title: string;
   url: string;
+  tabs?: RelaySectionTab[];
   items: RelaySectionItem[];
   actions: { label: string }[];
+  navTabs?: RelayNavTab[];
   summaryText?: string;
 }
 
-type ViewMode = "account_chat" | "spaces" | "groups" | "group_chat" | "settings";
+type ViewMode = "account_chat" | "spaces" | "groups" | "group_chat" | "account_settings" | "relay_settings";
 
 const LAST_ACC_KEY = "muse_mobile_last_account_v1";
 const GITHUB_REPO_URL = "https://github.com/lucaisgrowing/muse-switcher";
@@ -418,10 +428,17 @@ function renderBrandBar(): string {
         <span class="brand-title">Muse Switcher</span>
       </div>
       <div class="brand-bar-right">
-        <span class="brand-status-pill" id="brand-status-pill">
-          <span class="conn-dot ${connDotClass()}"></span>
-          <span>${esc(modeTxt)}</span>
-        </span>
+        ${
+          transport
+            ? `<button class="brand-status-pill ${viewMode === "relay_settings" ? "active" : ""}" id="btn-open-relay-settings" title="Relay Phone Link connection settings" aria-label="Relay connection settings">
+                <span class="conn-dot ${connDotClass()}"></span>
+                <span id="brand-status-text">${esc(modeTxt)}</span>
+              </button>`
+            : `<span class="brand-status-pill">
+                <span class="conn-dot ${connDotClass()}"></span>
+                <span>${esc(modeTxt)}</span>
+              </span>`
+        }
         <a class="brand-gh-link" href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" title="Muse Switcher GitHub" aria-label="GitHub open-source repo">
           ${GITHUB_SVG}
         </a>
@@ -436,7 +453,7 @@ function renderBottomTabBar(): string {
   const isChat = viewMode === "account_chat";
   const isSpaces = viewMode === "spaces";
   const isGroups = viewMode === "groups" || viewMode === "group_chat";
-  const isSettings = viewMode === "settings";
+  const isAccSettings = viewMode === "account_settings";
   return `
     <nav class="bottom-tabbar" aria-label="Muse navigation">
       <button class="tabbar-btn ${isChat ? "active" : ""}" data-nav-tab="account_chat">
@@ -452,9 +469,9 @@ function renderBottomTabBar(): string {
         ${grpCount > 0 ? `<span class="tabbar-badge">${grpCount}</span>` : ""}
         <span>Group chat</span>
       </button>
-      <button class="tabbar-btn ${isSettings ? "active" : ""}" data-nav-tab="settings">
+      <button class="tabbar-btn ${isAccSettings ? "active" : ""}" data-nav-tab="account_settings">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>Settings</span>
+        <span>Account settings</span>
       </button>
     </nav>
   `;
@@ -466,6 +483,7 @@ function renderThreadsDrawerSheet(): string {
   const tData = openAccountId ? threadsCache.get(openAccountId) : null;
   const threads = tData?.threads ?? [];
   const navTabs = (tData?.navTabs ?? []).filter((t) => t.pathname !== "/" && t.label);
+  const newLabel = tData?.newSideChatLabel ? `+ ${tData.newSideChatLabel.replace(/^\+\s*/, "")}` : "+ New chat";
 
   return `
     <div class="switcher-backdrop" id="threads-backdrop"></div>
@@ -478,7 +496,7 @@ function renderThreadsDrawerSheet(): string {
           <span>Side chats · ${esc(acc?.alias || "Muse")}</span>
         </div>
         <div style="display:flex;gap:6px;align-items:center">
-          <button class="btn sm" id="btn-drawer-new-chat">+ New chat</button>
+          <button class="btn sm" id="btn-drawer-new-chat" data-new-side-label="${esc(tData?.newSideChatLabel || "")}">${esc(newLabel)}</button>
           <button class="icon-btn" id="btn-drawer-refresh-threads" style="width:30px;height:30px" title="Refresh side chat list" aria-label="Refresh side chats">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
           </button>
@@ -487,10 +505,10 @@ function renderThreadsDrawerSheet(): string {
       <div class="switcher-list">
         ${
           threadsLoading && threads.length === 0
-            ? `<div class="empty-state" style="padding:24px 12px">Syncing side chat list from the desktop…</div>`
+            ? `<div class="empty-state" style="padding:24px 12px">Opening and syncing the side chat list from the desktop…</div>`
             : threads.length === 0
               ? `<div class="empty-state" style="padding:20px 12px">
-                  <div>No other side chats found — use the buttons below to open the main chat or Spaces</div>
+                  <div>No side chat entries found — tap ↻ at the top right to retry, or use the buttons below to open the main chat, Spaces, or Account settings</div>
                 </div>`
               : threads
                   .map(
@@ -520,7 +538,7 @@ function renderThreadsDrawerSheet(): string {
         }
         ${
           navTabs.length > 0
-            ? `<div class="drawer-section-label">Muse web shortcuts</div>
+            ? `<div class="drawer-section-label">${esc(acc?.alias || "Muse")} web features</div>
                ${navTabs
                  .map(
                    (nt) => `
@@ -542,7 +560,7 @@ function renderThreadsDrawerSheet(): string {
       <div class="switcher-foot">
         <button class="sw-foot-btn" id="btn-drawer-go-main">💬 Main chat</button>
         <button class="sw-foot-btn" id="btn-drawer-go-spaces">🗂️ Spaces</button>
-        <button class="sw-foot-btn" id="btn-drawer-go-settings">⚙️ Settings</button>
+        <button class="sw-foot-btn" id="btn-drawer-go-acc-settings">⚙️ Account settings</button>
       </div>
     </div>
   `;
@@ -661,8 +679,8 @@ function renderAccountSwitcherSheet(): string {
       </div>
       <div class="switcher-foot">
         <button class="sw-foot-btn" id="btn-sw-best">⚡ Most quota</button>
-        <button class="sw-foot-btn ${viewMode === "spaces" ? "active" : ""}" id="btn-sw-spaces">🗂️ Spaces</button>
-        <button class="sw-foot-btn ${viewMode === "settings" ? "active" : ""}" id="btn-sw-conn">⚙️ Settings</button>
+        <button class="sw-foot-btn ${viewMode === "account_settings" ? "active" : ""}" id="btn-sw-acc-settings">⚙️ Account settings</button>
+        <button class="sw-foot-btn ${viewMode === "relay_settings" ? "active" : ""}" id="btn-sw-relay-conn">🔗 Relay connection</button>
       </div>
     </div>
   `;
@@ -810,6 +828,8 @@ function renderSpacesScreen(): string {
   const data = sectionCache.get(cacheKey);
   const items = data?.items ?? [];
   const actions = data?.actions ?? [];
+  const subTabs = data?.tabs ?? [];
+  const webNavTabs = (data?.navTabs ?? []).filter((nt) => !/settings|设置/i.test((nt.pathname || "") + " " + nt.label));
 
   return `
     <header class="app-header">
@@ -822,7 +842,7 @@ function renderSpacesScreen(): string {
           </div>
           <div style="min-width:0;text-align:left">
             <div class="header-title-row">
-              <span class="header-title">Spaces · ${esc(acc?.alias || "Muse")}</span>
+              <span class="header-title">${esc(data?.title || "Spaces")} · ${esc(acc?.alias || "Muse")}</span>
               <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </div>
             <div class="header-sub">${esc(data?.url ? data.url.replace(/^https?:\/\//, "") : "muse.ai/spaces")}</div>
@@ -836,6 +856,30 @@ function renderSpacesScreen(): string {
       </div>
     </header>
     <main class="main-scroll">
+      ${
+        webNavTabs.length > 0
+          ? `<div class="sub-tabs">
+              ${webNavTabs
+                .map(
+                  (nt) =>
+                    `<button class="sub-tab ${nt.active ? "active" : ""}" data-open-space-href="${esc(nt.href || "")}" data-open-space-label="${esc(nt.label)}">${esc(nt.label)}</button>`
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
+      ${
+        subTabs.length > 0
+          ? `<div class="sub-tabs">
+              ${subTabs
+                .map(
+                  (t) =>
+                    `<button class="sub-tab ${t.active ? "active" : ""}" data-open-space-href="${esc(t.href || "")}" data-open-space-label="${esc(t.label)}">${esc(t.label)}</button>`
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
       ${
         actions.length > 0
           ? `<div class="action-pills">
@@ -984,12 +1028,14 @@ function renderGroupChatScreen(groupId: string): string {
   `;
 }
 
-function renderSettingsScreen(): string {
-  const cfg = transport?.config;
+function renderAccountSettingsScreen(): string {
   const acc = openAccountId ? snapshot?.accounts.find((a) => a.id === openAccountId) : null;
   const q = acc?.quotaDetail;
   const qb = acc ? accountQuotaBrief(acc) : null;
   const webSettings = sectionCache.get(`${openAccountId || ""}:settings`);
+  const tabs = webSettings?.tabs ?? [];
+  const items = webSettings?.items ?? [];
+  const actions = webSettings?.actions ?? [];
 
   return `
     <header class="app-header">
@@ -1002,65 +1048,120 @@ function renderSettingsScreen(): string {
           </div>
           <div style="min-width:0;text-align:left">
             <div class="header-title-row">
-              <span class="header-title">Settings · ${esc(acc?.alias || "Muse Switcher")}</span>
+              <span class="header-title">${esc(acc?.alias || "Muse")} · Account settings</span>
               <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </div>
-            <div class="header-sub">${esc(acc?.email || (transportStatus.hostOnline ? "Desktop online" : "Waiting to connect"))}</div>
+            <div class="header-sub">${esc(acc?.email || "Single-account Muse web settings & quota sync")}</div>
           </div>
         </button>
+        <div class="header-actions">
+          <button class="icon-btn" id="btn-set-open-muse-settings" title="Re-sync Muse settings" aria-label="Sync settings">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
       </div>
     </header>
     <main class="main-scroll">
       ${
         acc
           ? `<div class="card">
-              <h2>Current Muse account & quota</h2>
-              <div class="kv-row"><span>Account name</span><span>${esc(acc.alias)}</span></div>
+              <h2>${esc(acc.alias)} · Quota & quick controls</h2>
               ${acc.email ? `<div class="kv-row"><span>Linked email</span><span>${esc(acc.email)}</span></div>` : ""}
               <div class="kv-row"><span>${esc(q?.planLabel || "Base quota")}</span><span>${esc(q?.planValue || qb?.label || "-")}</span></div>
               ${q?.planSubtext ? `<div class="kv-row"><span>Reset time</span><span>${esc(q.planSubtext)}</span></div>` : ""}
               ${q?.extraLabel ? `<div class="kv-row"><span>${esc(q.extraLabel)}</span><span>${esc(q.extraValue || `${q.extraUsedPercent ?? 0}%`)}</span></div>` : ""}
               <div class="settings-quick-grid">
-                <button class="settings-quick-btn" id="btn-set-refresh-quota">⚡ Sync all quotas</button>
-                <button class="settings-quick-btn" id="btn-set-reload-web">🔄 Refresh Muse web page</button>
-                <button class="settings-quick-btn" id="btn-set-open-muse-settings">⚙️ Load web settings</button>
-                <button class="settings-quick-btn" id="btn-set-focus-desktop">🖥️ Show this account on desktop</button>
+                <button class="settings-quick-btn" id="btn-set-refresh-quota">⚡ Sync quota</button>
+                <button class="settings-quick-btn" id="btn-set-reload-web">🔄 Refresh page</button>
+                <button class="settings-quick-btn" id="btn-set-focus-desktop">🖥️ Show on desktop</button>
+                <button class="settings-quick-btn" id="btn-set-go-chat">💬 Back to chat</button>
               </div>
             </div>`
           : ""
       }
-      ${
-        webSettings
-          ? `<div class="card">
-              <h2>Muse web settings</h2>
-              <p>${esc(webSettings.url.replace(/^https?:\/\//, ""))}</p>
-              ${
-                webSettings.items.length > 0
-                  ? `<div class="spaces-list">
-                      ${webSettings.items
-                        .slice(0, 14)
-                        .map(
-                          (it) => `
-                        <button class="space-card" data-open-settings-href="${esc(it.href || "")}" data-open-settings-label="${esc(it.title)}">
-                          <div class="space-card-meta">
-                            <div class="space-card-title">${esc(it.title)}</div>
-                            ${it.subtitle ? `<div class="space-card-sub">${esc(it.subtitle)}</div>` : ""}
-                          </div>
-                          ${it.isToggle ? `<span class="badge ${it.checked ? "ok" : ""}">${it.checked ? "On" : "Off"}</span>` : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>`}
-                        </button>
-                      `
-                        )
-                        .join("")}
-                    </div>`
-                  : webSettings.summaryText
-                    ? `<div class="summary-pre">${esc(webSettings.summaryText)}</div>`
-                    : `<p style="margin-bottom:0">No settings items found yet — tap “Show this account on desktop” above to operate directly.</p>`
-              }
-            </div>`
-          : ""
-      }
       <div class="card">
-        <h2>Phone Link connection info</h2>
+        <h2>${esc(acc?.alias || "Current account")} · Muse web settings</h2>
+        <p>${esc(webSettings?.url ? webSettings.url.replace(/^https?:\/\//, "") : "Syncing this account's Muse web settings from the desktop…")}</p>
+        ${
+          tabs.length > 0
+            ? `<div class="sub-tabs">
+                ${tabs
+                  .map(
+                    (t) =>
+                      `<button class="sub-tab ${t.active ? "active" : ""}" data-open-settings-href="${esc(t.href || "")}" data-open-settings-label="${esc(t.label)}">${esc(t.label)}</button>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+        ${
+          actions.length > 0
+            ? `<div class="action-pills">
+                ${actions
+                  .slice(0, 6)
+                  .map((a) => `<button class="chip" data-open-settings-label="${esc(a.label)}">${esc(a.label)}</button>`)
+                  .join("")}
+              </div>`
+            : ""
+        }
+        ${
+          sectionLoading && !webSettings
+            ? `<div class="skeleton-wrap">
+                <div class="skel-bubble" style="width:100%;height:54px"></div>
+                <div class="skel-bubble" style="width:100%;height:54px"></div>
+              </div>`
+            : items.length > 0
+              ? `<div class="spaces-list">
+                  ${items
+                    .slice(0, 20)
+                    .map(
+                      (it) => `
+                    <button class="space-card" data-open-settings-href="${esc(it.href || "")}" data-open-settings-label="${esc(it.title)}">
+                      <div class="space-card-meta">
+                        <div class="space-card-title">${esc(it.title)}</div>
+                        ${it.subtitle ? `<div class="space-card-sub">${esc(it.subtitle)}</div>` : ""}
+                      </div>
+                      ${
+                        it.isToggle
+                          ? `<span class="badge ${it.checked ? "ok" : ""}">${it.checked ? "On" : "Off"}</span>`
+                          : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>`
+                      }
+                    </button>
+                  `
+                    )
+                    .join("")}
+                </div>`
+              : webSettings?.summaryText
+                ? `<div class="summary-pre">${esc(webSettings.summaryText)}</div>`
+                : `<p style="margin-bottom:0">No web settings items found for this account yet — tap ↻ at the top right to retry, or tap “Show on desktop” above to view them directly.</p>`
+        }
+      </div>
+    </main>
+    ${renderBottomTabBar()}
+    ${renderAccountSwitcherSheet()}
+  `;
+}
+
+function renderRelaySettingsScreen(): string {
+  const cfg = transport?.config;
+  return `
+    <header class="app-header">
+      ${renderBrandBar()}
+      <div class="header-main-row">
+        <div class="header-left">
+          <button class="icon-btn" id="btn-back-from-relay" aria-label="Back">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div>
+            <div class="header-title">Muse Relay Link settings</div>
+            <div class="header-sub">${transportStatus.hostOnline ? "Desktop online" : transportStatus.error || "Waiting to connect"}</div>
+          </div>
+        </div>
+      </div>
+    </header>
+    <main class="main-scroll">
+      <div class="card">
+        <h2>Phone Link connection status</h2>
         <div class="kv-row"><span>Connection method</span><span>${cfg?.mode === "relay" ? "Public E2EE relay" : "LAN / Tailscale direct connection"}</span></div>
         <div class="kv-row"><span>Target address</span><span>${esc(cfg?.mode === "relay" ? cfg.relayUrl : cfg?.hostUrl || "-")}</span></div>
         <div class="kv-row"><span>Host computer</span><span>${esc(snapshot?.hostName || "-")} (${esc(snapshot?.platform || "-")})</span></div>
@@ -1074,7 +1175,7 @@ function renderSettingsScreen(): string {
       </div>
       <div class="card">
         <h2>About Muse Switcher</h2>
-        <p>• <strong>iPhone Safari</strong>：Tap “Share” at the bottom → “Add to Home Screen” to open full-screen instantly and remember the pairing.<br/>• <strong>Open source</strong>：<a href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);font-weight:600">github.com/lucaisgrowing/muse-switcher</a></p>
+        <p style="margin-bottom:0">• <strong>iPhone Safari</strong>：Tap “Share” at the bottom → “Add to Home Screen” to open full-screen instantly and remember the pairing.<br/>• <strong>Open source</strong>：<a href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);font-weight:600">github.com/lucaisgrowing/muse-switcher</a></p>
       </div>
     </main>
     ${renderBottomTabBar()}
@@ -1151,9 +1252,11 @@ function render(scrollToBottom = false): void {
   } else if (viewMode === "spaces") {
     ensureActiveAccountSelected();
     root.innerHTML = renderSpacesScreen();
-  } else if (viewMode === "settings") {
+  } else if (viewMode === "account_settings") {
     ensureActiveAccountSelected();
-    root.innerHTML = renderSettingsScreen();
+    root.innerHTML = renderAccountSettingsScreen();
+  } else if (viewMode === "relay_settings") {
+    root.innerHTML = renderRelaySettingsScreen();
   } else {
     ensureActiveAccountSelected();
     root.innerHTML = renderAccountChatScreen(openAccountId);
@@ -1260,14 +1363,17 @@ async function initConnection(cfg: ConnectionConfig): Promise<void> {
   transport?.destroy();
   transport = new RelayTransport(cfg, (s) => {
     transportStatus = s;
-    const pill = document.getElementById("brand-status-pill");
-    if (pill) {
+    const txtEl = document.getElementById("brand-status-text");
+    const pillBtn = document.getElementById("btn-open-relay-settings");
+    if (txtEl && pillBtn) {
       const modeTxt = s.hostOnline
         ? `${cfg.mode === "relay" ? "E2EE" : "LAN"}${s.latencyMs != null ? ` · ${s.latencyMs}ms` : ""}`
         : s.error
           ? "Reconnecting…"
           : "Connecting…";
-      pill.innerHTML = `<span class="conn-dot ${connDotClass()}"></span><span>${esc(modeTxt)}</span>`;
+      txtEl.textContent = modeTxt;
+      const dot = pillBtn.querySelector(".conn-dot");
+      if (dot) dot.className = `conn-dot ${connDotClass()}`;
     } else {
       const dot = document.querySelector(".conn-dot");
       if (dot) dot.className = `conn-dot ${connDotClass()}`;
@@ -1294,8 +1400,9 @@ function switchToAccount(id: string): void {
     void fetchSectionView(id, "spaces", false);
     return;
   }
-  if (viewMode === "settings") {
+  if (viewMode === "account_settings") {
     render(false);
+    void fetchSectionView(id, "settings", false);
     return;
   }
   viewMode = "account_chat";
@@ -1346,18 +1453,20 @@ async function fetchSectionView(
   accountId: string,
   section: string,
   silent = true,
-  extra?: { url?: string; clickLabel?: string }
+  extra?: { url?: string; clickLabel?: string; targetBucket?: "spaces" | "settings" }
 ): Promise<void> {
   if (!transport) return;
   sectionLoading = true;
-  if (viewMode === "spaces" || viewMode === "settings") render(false);
+  if (viewMode === "spaces" || viewMode === "account_settings") render(false);
   try {
     const data = await transport.rpc<RelaySectionData>(
       "relay.navigateSection",
       { accountId, section, url: extra?.url, clickLabel: extra?.clickLabel },
       22000
     );
-    const cacheBucket = section === "settings" ? "settings" : "spaces";
+    const cacheBucket =
+      extra?.targetBucket ??
+      (section === "settings" || viewMode === "account_settings" ? "settings" : "spaces");
     sectionCache.set(`${accountId}:${cacheBucket}`, data);
   } catch (e) {
     if (!silent) showToast(e instanceof Error ? e.message : "Failed to load page");
@@ -1382,12 +1491,18 @@ function navigateTab(tab: ViewMode): void {
     ensureActiveAccountSelected();
     viewMode = "spaces";
     render(false);
-    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false);
+    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false, { targetBucket: "spaces" });
     return;
   }
-  if (tab === "settings") {
+  if (tab === "account_settings") {
     ensureActiveAccountSelected();
-    viewMode = "settings";
+    viewMode = "account_settings";
+    render(false);
+    if (openAccountId) void fetchSectionView(openAccountId, "settings", false, { targetBucket: "settings" });
+    return;
+  }
+  if (tab === "relay_settings") {
+    viewMode = "relay_settings";
     render(false);
     return;
   }
@@ -1491,17 +1606,29 @@ function bindEvents(): void {
   document.getElementById("btn-drawer-refresh-threads")?.addEventListener("click", () => {
     if (openAccountId) void fetchThreads(openAccountId, false);
   });
-  document.getElementById("btn-drawer-new-chat")?.addEventListener("click", async () => {
+  document.getElementById("btn-open-relay-settings")?.addEventListener("click", () => {
+    navigateTab("relay_settings");
+  });
+  document.getElementById("btn-back-from-relay")?.addEventListener("click", () => {
+    navigateTab("account_chat");
+  });
+  document.getElementById("btn-drawer-new-chat")?.addEventListener("click", async (ev) => {
     if (!openAccountId || !transport) return;
+    const newSideLabel = (ev.currentTarget as HTMLElement | null)?.dataset.newSideLabel || "";
     threadsDrawerOpen = false;
     try {
-      await transport.rpc("relay.newChat", { accountId: openAccountId });
-      chatCache.delete(openAccountId);
-      optimisticUserMsg.delete(openAccountId);
-      lastRenderedChatFp = "";
-      showToast("New chat started");
-      render(true);
-      window.setTimeout(() => openAccountId && void fetchAccountChat(openAccountId, true), 1200);
+      if (newSideLabel) {
+        await selectThreadNow("", newSideLabel);
+        showToast("New side chat started");
+      } else {
+        await transport.rpc("relay.newChat", { accountId: openAccountId });
+        chatCache.delete(openAccountId);
+        optimisticUserMsg.delete(openAccountId);
+        lastRenderedChatFp = "";
+        showToast("New chat started");
+        render(true);
+        window.setTimeout(() => openAccountId && void fetchAccountChat(openAccountId, true), 1200);
+      }
     } catch (e) {
       showToast(e instanceof Error ? e.message : "Failed to start a new chat");
     }
@@ -1520,12 +1647,11 @@ function bindEvents(): void {
       if (/spaces|空间/i.test(href + " " + label)) {
         navigateTab("spaces");
       } else if (/settings|设置/i.test(href + " " + label)) {
-        navigateTab("settings");
-        void fetchSectionView(openAccountId, "settings", false);
+        navigateTab("account_settings");
       } else {
         viewMode = "spaces";
         render(false);
-        await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label });
+        await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label, targetBucket: "spaces" });
       }
     });
   });
@@ -1533,7 +1659,7 @@ function bindEvents(): void {
     void selectThreadNow("https://muse.ai/", "Main chat");
   });
   document.getElementById("btn-drawer-go-spaces")?.addEventListener("click", () => navigateTab("spaces"));
-  document.getElementById("btn-drawer-go-settings")?.addEventListener("click", () => navigateTab("settings"));
+  document.getElementById("btn-drawer-go-acc-settings")?.addEventListener("click", () => navigateTab("account_settings"));
 
   document.querySelectorAll<HTMLElement>("[data-nav-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1543,10 +1669,10 @@ function bindEvents(): void {
   });
 
   document.getElementById("btn-refresh-spaces")?.addEventListener("click", () => {
-    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false);
+    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false, { targetBucket: "spaces" });
   });
   document.getElementById("btn-spaces-reload")?.addEventListener("click", () => {
-    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false);
+    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false, { targetBucket: "spaces" });
   });
   document.getElementById("btn-spaces-focus-desktop")?.addEventListener("click", async () => {
     if (!openAccountId || !transport) return;
@@ -1559,7 +1685,7 @@ function bindEvents(): void {
       const href = btn.dataset.openSpaceHref || "";
       const label = btn.dataset.openSpaceLabel || "";
       showToast(`Opening “${label}”…`, 1400);
-      await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label });
+      await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label, targetBucket: "spaces" });
     });
   });
   document.querySelectorAll<HTMLElement>("[data-section-action]").forEach((btn) => {
@@ -1567,7 +1693,7 @@ function bindEvents(): void {
       if (!openAccountId) return;
       const label = btn.dataset.sectionAction || "";
       showToast(`Triggered “${label}”`, 1400);
-      await fetchSectionView(openAccountId, "openItem", false, { clickLabel: label });
+      await fetchSectionView(openAccountId, "openItem", false, { clickLabel: label, targetBucket: "spaces" });
     });
   });
   document.getElementById("btn-set-refresh-quota")?.addEventListener("click", async () => {
@@ -1585,21 +1711,22 @@ function bindEvents(): void {
   });
   document.getElementById("btn-set-open-muse-settings")?.addEventListener("click", () => {
     if (!openAccountId) return;
-    showToast("Loading Muse web settings…", 1500);
-    void fetchSectionView(openAccountId, "settings", false);
+    showToast("Syncing this account's Muse web settings…", 1500);
+    void fetchSectionView(openAccountId, "settings", false, { targetBucket: "settings" });
   });
   document.getElementById("btn-set-focus-desktop")?.addEventListener("click", async () => {
     if (!openAccountId || !transport) return;
     await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "focusDesktop" });
     showToast("Switched to this account on the desktop");
   });
+  document.getElementById("btn-set-go-chat")?.addEventListener("click", () => navigateTab("account_chat"));
   document.querySelectorAll<HTMLElement>("[data-open-settings-label]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!openAccountId) return;
       const href = btn.dataset.openSettingsHref || "";
       const label = btn.dataset.openSettingsLabel || "";
-      showToast(`Working on “${label}”…`, 1400);
-      await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label });
+      showToast(`Syncing “${label}”…`, 1400);
+      await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label, targetBucket: "settings" });
     });
   });
   document.getElementById("switcher-backdrop")?.addEventListener("click", () => {
@@ -1640,8 +1767,8 @@ function bindEvents(): void {
       showToast(e instanceof Error ? e.message : "Switch failed");
     }
   });
-  document.getElementById("btn-sw-spaces")?.addEventListener("click", () => navigateTab("spaces"));
-  document.getElementById("btn-sw-conn")?.addEventListener("click", () => navigateTab("settings"));
+  document.getElementById("btn-sw-acc-settings")?.addEventListener("click", () => navigateTab("account_settings"));
+  document.getElementById("btn-sw-relay-conn")?.addEventListener("click", () => navigateTab("relay_settings"));
 
   document.getElementById("btn-refresh-snapshot")?.addEventListener("click", async () => {
     showToast("Syncing desktop status…", 1200);
