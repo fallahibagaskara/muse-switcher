@@ -72,7 +72,7 @@ export function parseCookieInput(
 ): ParsedCookieImportResult {
   const trimmed = rawText.trim();
   if (!trimmed) {
-    throw new Error("Cookie 内容为空");
+    throw new Error("Cookie content is empty");
   }
 
   let format: "json" | "netscape" | "header" = "header";
@@ -83,7 +83,7 @@ export function parseCookieInput(
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      throw new Error("Cookie JSON 语法无效，请检查粘贴内容是否完整");
+      throw new Error("Invalid Cookie JSON syntax. Check that the pasted content is complete");
     }
     format = "json";
     const list = Array.isArray(parsed)
@@ -92,7 +92,7 @@ export function parseCookieInput(
         ? ((parsed as Record<string, unknown>).cookies as unknown[])
         : null;
     if (!list) {
-      throw new Error("JSON 必须是 Cookie 数组或包含 cookies 数组的对象");
+      throw new Error("JSON must be a Cookie array or an object containing a cookies array");
     }
     for (const item of list) {
       if (!item || typeof item !== "object") continue;
@@ -220,13 +220,13 @@ export function parseCookieInput(
   if (cookies.length === 0) {
     if (skippedOutOfScope > 0) {
       throw new Error(
-        `未找到属于 muse.ai / meta.com 域名的有效 Cookie（已过滤 ${skippedOutOfScope} 个其他站点 Cookie）`
+        `No valid cookies found for the muse.ai / meta.com domains (${skippedOutOfScope} cookies from other sites filtered out)`
       );
     }
     if (skippedExpired > 0) {
-      throw new Error(`解析到的 ${skippedExpired} 个 Cookie 均已过期，请重新导出`);
+      throw new Error(`All ${skippedExpired} parsed cookies have expired. Export them again`);
     }
-    throw new Error("未能从粘贴内容中解析出有效 Cookie，支持 JSON、Netscape cookies.txt 或 Cookie 请求头");
+    throw new Error("Could not parse any valid cookies from the pasted content. Supported formats: JSON, Netscape cookies.txt, or a Cookie request header");
   }
 
   return { format, cookies, skippedOutOfScope, skippedExpired };

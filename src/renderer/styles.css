@@ -2438,3 +2438,41 @@ code {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==================== Dashboard Home View ==================== */
+.dash-head { margin-bottom: 4px; }
+.dash-head h2 { margin: 0; font-size: 20px; font-weight: 700; color: var(--text-main); }
+.dash-sub { color: var(--text-muted); font-size: 13px; margin: 0 0 16px; }
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+.dash-card {
+  padding: 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dash-card-head { display: flex; align-items: center; gap: 10px; }
+.dash-card-name {
+  flex: 1; font-weight: 700; font-size: 14px; color: var(--text-main);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dash-row { font-size: 12.5px; line-height: 1.6; color: var(--text-main); }
+.dash-muted { color: var(--text-muted); font-size: 12px; }
+.dash-quota-bar {
+  height: 6px; border-radius: 3px; background: var(--border);
+  overflow: hidden; margin-top: 4px;
+}
+.dash-quota-fill { height: 100%; border-radius: 3px; background: var(--online); }
+.dash-quota-fill.warn { background: var(--warn); }
+.dash-quota-fill.danger { background: var(--danger); }
+.dash-actions { display: flex; gap: 8px; margin-top: 2px; }
+.dash-empty { text-align: center; padding: 72px 24px; }
+.dash-empty h2 { font-size: 20px; margin: 0 0 8px; color: var(--text-main); }
+.dash-empty p { color: var(--text-muted); font-size: 13px; margin: 0 0 18px; }

@@ -3,7 +3,7 @@ import QuartzCore
 
 /// Floating native macOS frosted-glass HUD toast that sits ABOVE all WKWebViews
 /// (including Muse's native WKWebView stage) so download & save feedback is always
-/// unmistakably visible and actionable with a single click ("在访达中显示").
+/// unmistakably visible and actionable with a single click ("Show in Finder").
 @MainActor
 final class NativeHudToastView: NSView {
   enum Kind {
@@ -16,7 +16,7 @@ final class NativeHudToastView: NSView {
   private let iconView = NSImageView()
   private let titleLabel = NSTextField(labelWithString: "")
   private let subtitleLabel = NSTextField(labelWithString: "")
-  private let actionButton = NSButton(title: "在访达中显示", target: nil, action: nil)
+  private let actionButton = NSButton(title: "Show in Finder", target: nil, action: nil)
   private let closeButton = NSButton(title: "", target: nil, action: nil)
 
   private var actionURL: URL?
@@ -93,7 +93,7 @@ final class NativeHudToastView: NSView {
 
     closeButton.isBordered = false
     closeButton.bezelStyle = .inline
-    if let img = NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭") {
+    if let img = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close") {
       let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
       closeButton.image = img.withSymbolConfiguration(cfg)
     } else {

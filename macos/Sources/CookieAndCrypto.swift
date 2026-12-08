@@ -29,14 +29,14 @@ func isMuseAllowedCookieDomain(_ domain: String) -> Bool {
 
 func parseCookieInput(_ rawText: String, defaultDomain: String = ".muse.ai") throws -> [CookieSpec] {
   let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !trimmed.isEmpty else { throw AppError("Cookie 内容为空") }
+  guard !trimmed.isEmpty else { throw AppError("Cookie content is empty") }
   let nowSec = Date().timeIntervalSince1970
   var rawSpecs: [CookieSpec] = []
 
   if trimmed.hasPrefix("[") || trimmed.hasPrefix("{") {
     guard let data = trimmed.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data) else {
-      throw AppError("Cookie JSON 语法无效，请检查粘贴内容")
+      throw AppError("Invalid cookie JSON syntax — please check the pasted content")
     }
     let arr: [[String: Any]]
     if let direct = obj as? [[String: Any]] {
@@ -44,7 +44,7 @@ func parseCookieInput(_ rawText: String, defaultDomain: String = ".muse.ai") thr
     } else if let dict = obj as? [String: Any], let inner = dict["cookies"] as? [[String: Any]] {
       arr = inner
     } else {
-      throw AppError("JSON 必须是 Cookie 数组或包含 cookies 数组的对象")
+      throw AppError("JSON must be a cookie array or an object containing a cookies array")
     }
     for item in arr {
       guard let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { continue }
@@ -152,12 +152,12 @@ func parseCookieInput(_ rawText: String, defaultDomain: String = ".muse.ai") thr
   let cookies = order.compactMap { dedup[$0] }
   if cookies.isEmpty {
     if skippedOutOfScope > 0 {
-      throw AppError("未找到属于 muse.ai / meta.com 域名的有效 Cookie（已过滤 \(skippedOutOfScope) 个其他站点 Cookie）")
+      throw AppError("No valid cookies found for the muse.ai / meta.com domains (\(skippedOutOfScope) cookie(s) from other sites filtered out)")
     }
     if skippedExpired > 0 {
-      throw AppError("解析到的 \(skippedExpired) 个 Cookie 均已过期，请重新导出")
+      throw AppError("All \(skippedExpired) parsed cookie(s) have expired — please export again")
     }
-    throw AppError("未能解析出有效 Cookie，支持 JSON、Netscape cookies.txt 或 Cookie 请求头")
+    throw AppError("Could not parse any valid cookies. Supported formats: JSON, Netscape cookies.txt, or a Cookie request header")
   }
   return cookies
 }
@@ -332,9 +332,9 @@ func extractEmailHintFromCookies(_ cookies: [CookieSpec]) -> String? {
 
 // MARK: - SKILL.md Parser / Serializer & Local Scanner
 
-func parseSkillMarkdown(_ raw: String, fallbackName: String = "未命名技能", sourcePath: String? = nil) throws -> SkillRecord {
+func parseSkillMarkdown(_ raw: String, fallbackName: String = "Unnamed Skill", sourcePath: String? = nil) throws -> SkillRecord {
   let text = raw.replacingOccurrences(of: "\u{FEFF}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !text.isEmpty else { throw AppError("SKILL.md 内容为空") }
+  guard !text.isEmpty else { throw AppError("SKILL.md content is empty") }
   var fm: [String: String] = [:]
   var body = text
 
@@ -364,7 +364,7 @@ func parseSkillMarkdown(_ raw: String, fallbackName: String = "未命名技能",
   }
   if name.isEmpty { name = fallbackName }
   name = String(name.prefix(48))
-  guard !body.isEmpty else { throw AppError("技能「\(name)」缺少指令正文") }
+  guard !body.isEmpty else { throw AppError("Skill “\(name)” is missing its instruction body") }
 
   let rawScope = (fm["scope"] ?? "global").lowercased()
   let scope = (rawScope == "muse_chat" || rawScope == "group_chat") ? rawScope : "global"
@@ -373,7 +373,7 @@ func parseSkillMarkdown(_ raw: String, fallbackName: String = "未命名技能",
     name: name,
     slug: slugifySkillName(fm["slug"] ?? name),
     description: String((fm["description"] ?? "").prefix(160)),
-    category: String((fm["category"] ?? "自定义").prefix(24)),
+    category: String((fm["category"] ?? "Custom").prefix(24)),
     content: String(body.prefix(6000)),
     enabled: fm["enabled"] != "false",
     scope: scope,
@@ -438,10 +438,10 @@ func scanLocalSkillsDirectory(_ dirURL: URL) -> [SkillRecord] {
 func validateCustomPluginManifest(_ rawJson: String) throws -> PluginRecord {
   guard let data = rawJson.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-    throw AppError("插件 JSON 语法无效，必须是合法 JSON 对象")
+    throw AppError("Invalid plugin JSON syntax — must be a valid JSON object")
   }
   let name = ((obj["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !name.isEmpty else { throw AppError("插件缺少有效的 name 字段") }
+  guard !name.isEmpty else { throw AppError("Plugin is missing a valid name field") }
   let rawId = ((obj["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
   let id: String
   if !rawId.isEmpty && !rawId.hasPrefix("builtin-") {
@@ -473,11 +473,11 @@ func validateCustomPluginManifest(_ rawJson: String) throws -> PluginRecord {
       let wUrlStr = ((wh["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       guard !wName.isEmpty, !wUrlStr.isEmpty else { continue }
       guard let parsed = URL(string: wUrlStr), let host = parsed.host?.lowercased() else {
-        throw AppError("Webhook「\(wName)」URL 格式无效")
+        throw AppError("Webhook “\(wName)” URL format is invalid")
       }
       let isLocal = parsed.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host)
       guard parsed.scheme == "https" || isLocal else {
-        throw AppError("Webhook「\(wName)」仅允许 https:// 或本机 http://localhost")
+        throw AppError("Webhook “\(wName)” only allows https:// or local http://localhost")
       }
       let headers = (wh["headers"] as? [String: String]) ?? [:]
       webhooks.append(PluginWebhookAction(
@@ -510,7 +510,7 @@ func validateCustomPluginManifest(_ rawJson: String) throws -> PluginRecord {
   }
 
   if (customCss ?? "").isEmpty && slashCommands.isEmpty && webhooks.isEmpty && bundledSkills.isEmpty {
-    throw AppError("自定义插件至少需包含 customCss、slashCommands、webhooks 或 bundledSkills 之一")
+    throw AppError("A custom plugin must include at least one of customCss, slashCommands, webhooks, or bundledSkills")
   }
 
   return PluginRecord(
@@ -518,7 +518,7 @@ func validateCustomPluginManifest(_ rawJson: String) throws -> PluginRecord {
     name: String(name.prefix(48)),
     version: ((obj["version"] as? String) ?? "1.0.0"),
     description: String(((obj["description"] as? String) ?? "").prefix(240)),
-    author: ((obj["author"] as? String) ?? "自定义"),
+    author: ((obj["author"] as? String) ?? "Custom"),
     builtin: false,
     enabled: (obj["enabled"] as? Bool) ?? true,
     category: ((obj["category"] as? String) ?? "bundle"),
@@ -584,13 +584,13 @@ private func pbkdf2Sha256(password: String, salt: Data, iterations: Int) throws 
       }
     }
   }
-  guard status == kCCSuccess else { throw AppError("密钥派生失败") }
+  guard status == kCCSuccess else { throw AppError("Key derivation failed") }
   return SymmetricKey(data: derived)
 }
 
 func encryptBackupPayload(_ payload: BackupPayload, passphrase: String) throws -> EncryptedBackupEnvelope {
   let pass = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard pass.count >= 4 else { throw AppError("加密口令长度至少需要 4 位") }
+  guard pass.count >= 4 else { throw AppError("Encryption passphrase must be at least 4 characters") }
   var salt = Data(count: 16)
   _ = salt.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
   let iterations = 120_000
@@ -620,16 +620,16 @@ func encryptBackupPayload(_ payload: BackupPayload, passphrase: String) throws -
 
 func decryptBackupEnvelope(_ rawData: Data, passphrase: String) throws -> BackupPayload {
   let pass = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard pass.count >= 4 else { throw AppError("请输入至少 4 位解密口令") }
+  guard pass.count >= 4 else { throw AppError("Please enter a decryption passphrase of at least 4 characters") }
   guard let env = try? JSONDecoder().decode(EncryptedBackupEnvelope.self, from: rawData),
         env.format == "muse-switcher-backup-v1" else {
-    throw AppError("不支持的备份文件格式（需要 .musebackup）")
+    throw AppError("Unsupported backup file format (a .musebackup file is required)")
   }
   guard let salt = Data(base64Encoded: env.salt),
         let iv = Data(base64Encoded: env.iv),
         let tag = Data(base64Encoded: env.tag),
         let ct = Data(base64Encoded: env.ciphertext) else {
-    throw AppError("备份文件数据损坏")
+    throw AppError("Backup file data is corrupted")
   }
   let key = try pbkdf2Sha256(password: pass, salt: salt, iterations: max(10_000, env.iterations))
   do {
@@ -637,7 +637,7 @@ func decryptBackupEnvelope(_ rawData: Data, passphrase: String) throws -> Backup
     let plain = try AES.GCM.open(box, using: key)
     return try JSONDecoder().decode(BackupPayload.self, from: plain)
   } catch {
-    throw AppError("解密失败：口令不正确或文件已损坏")
+    throw AppError("Decryption failed: incorrect passphrase or corrupted file")
   }
 }
 
@@ -651,7 +651,7 @@ struct LegacyChromeAccount {
 func parseLegacyChromeExtensionExport(_ rawData: Data) throws -> [LegacyChromeAccount] {
   guard let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
         let profiles = obj["profiles"] as? [String: Any] else {
-    throw AppError("未检测到旧版 Chrome 扩展的 profiles 字段")
+    throw AppError("No profiles field from the legacy Chrome extension detected")
   }
   var out: [LegacyChromeAccount] = []
   for val in profiles.values {
@@ -673,28 +673,28 @@ func parseLegacyChromeExtensionExport(_ rawData: Data) throws -> [LegacyChromeAc
         session: c["session"] as? Bool
       ))
     }
-    let name = ((p["name"] as? String) ?? "导入账号").trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = ((p["name"] as? String) ?? "Imported Account").trimmingCharacters(in: .whitespacesAndNewlines)
     let note = (p["note"] as? String) ?? ""
     let savedAt = (p["savedAt"] as? Int64) ?? nowMs()
-    out.append(LegacyChromeAccount(alias: name.isEmpty ? "导入账号" : name, note: note, savedAt: savedAt, cookies: cookies))
+    out.append(LegacyChromeAccount(alias: name.isEmpty ? "Imported Account" : name, note: note, savedAt: savedAt, cookies: cookies))
   }
-  guard !out.isEmpty else { throw AppError("旧版扩展备份中没有可导入的账号") }
+  guard !out.isEmpty else { throw AppError("No importable accounts in the legacy extension backup") }
   return out
 }
 
 func resolveWebDavUrl(_ cfg: WebDavConfig) throws -> URL {
   let base = cfg.url.trimmingCharacters(in: .whitespacesAndNewlines)
   guard !base.isEmpty, let parsed = URL(string: base), let host = parsed.host?.lowercased() else {
-    throw AppError("WebDAV 地址格式无效")
+    throw AppError("Invalid WebDAV address format")
   }
   let isLan = host == "localhost" || host == "127.0.0.1" || host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasSuffix(".local")
   guard parsed.scheme == "https" || (parsed.scheme == "http" && isLan) else {
-    throw AppError("公网 WebDAV 仅支持 HTTPS（局域网支持 HTTP）")
+    throw AppError("Public WebDAV only supports HTTPS (HTTP is supported on LAN)")
   }
   let fname = (cfg.filename.isEmpty ? "muse-switcher-sync.musebackup" : cfg.filename).trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
   let clean = parsed.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
   let finalStr = clean.hasSuffix("/\(fname)") ? clean : "\(clean)/\(fname)"
-  guard let out = URL(string: finalStr) else { throw AppError("WebDAV 最终地址无效") }
+  guard let out = URL(string: finalStr) else { throw AppError("Invalid final WebDAV address") }
   return out
 }
 
@@ -714,17 +714,17 @@ func testWebDavConnection(_ cfg: WebDavConfig) async throws -> WebDavTestResult 
     let (_, resp) = try await URLSession.shared.data(for: req)
     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
     if code == 200 || code == 204 {
-      return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: true, message: "连接成功，云端已存在同步文件")
+      return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: true, message: "Connected — a sync file already exists in the cloud"
     }
     if code == 404 {
-      return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: false, message: "连接成功，云端尚无备份文件（上传后自动创建）")
+      return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: false, message: "Connected — no backup file in the cloud yet (created automatically on upload)"
     }
     if code == 401 || code == 403 {
-      return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "认证失败（HTTP \(code)），请检查用户名与应用密码")
+      return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "Authentication failed (HTTP \(code)) — please check the username and app password"
     }
-    return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "服务器返回 HTTP \(code)")
+    return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "Server returned HTTP \(code)")
   } catch {
-    return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "无法连接 WebDAV：\(error.localizedDescription)")
+    return WebDavTestResult(ok: false, remoteUrl: url.absoluteString, fileExists: false, message: "Could not connect to WebDAV: \(error.localizedDescription)")
   }
 }
 
@@ -742,7 +742,7 @@ func pushEncryptedWebDav(_ cfg: WebDavConfig, payload: BackupPayload, passphrase
   req.httpBody = body
   let (_, resp) = try await URLSession.shared.data(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-  guard (200...299).contains(code) else { throw AppError("WebDAV 上传失败（HTTP \(code)）") }
+  guard (200...299).contains(code) else { throw AppError("WebDAV upload failed (HTTP \(code))") }
   return WebDavPushResult(
     remoteUrl: url.absoluteString,
     accountCount: env.summary.accountCount,
@@ -759,7 +759,7 @@ func pullEncryptedWebDav(_ cfg: WebDavConfig, passphrase: String) async throws -
   if let auth = webDavAuthHeader(cfg) { req.setValue(auth, forHTTPHeaderField: "Authorization") }
   let (data, resp) = try await URLSession.shared.data(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-  if code == 404 { throw AppError("云端尚未找到备份文件，请先上传") }
-  guard (200...299).contains(code) else { throw AppError("WebDAV 拉取失败（HTTP \(code)）") }
+  if code == 404 { throw AppError("No backup file found in the cloud yet — please upload first") }
+  guard (200...299).contains(code) else { throw AppError("WebDAV download failed (HTTP \(code))") }
   return try decryptBackupEnvelope(data, passphrase: passphrase)
 }

@@ -141,38 +141,38 @@ func buildGroupMemberPrompt(
 
   var sys: [String] = []
   if includeKnowledge {
-    if !myRole.isEmpty { sys.append("你的群聊角色：\(myRole)（请侧重从该视角回答）。") }
+    if !myRole.isEmpty { sys.append("Your group chat role: \(myRole) (please answer mainly from this perspective).") }
     let ctx = group.sharedContext.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !ctx.isEmpty { sys.append("[共享上下文]\n\(ctx.prefix(3200))") }
+    if !ctx.isEmpty { sys.append("[Shared context]\n\(ctx.prefix(3200))") }
     if !enabledSkills.isEmpty {
-      let lines = enabledSkills.map { "- 《\($0.name)》：\($0.content)" }.joined(separator: "\n")
-      sys.append("[已启用技能]\n\(lines.prefix(4200))")
+      let lines = enabledSkills.map { "- "\($0.name)": \($0.content)" }.joined(separator: "\n")
+      sys.append("[Enabled skills]\n\(lines.prefix(4200))")
     }
   }
   if group.workflowMode == "a2a_relay" && hopDepth < group.maxRelayHops {
     let peers = eligible.filter { $0.key != memberKey }.map { "@\($0.alias)" }
     if !peers.isEmpty {
-      sys.append("[A2A 接力规则] 你是「\(memberAlias)」。若需要其他成员补充或验证，可在回复末尾用 \(peers.joined(separator: " / ")) 点名接力（剩余 \(group.maxRelayHops - hopDepth) 跳）。")
+      sys.append("[A2A relay rules] You are "\(memberAlias)". If you need another member to add to or verify your answer, name them at the end of your reply with \(peers.joined(separator: " / ")) to hand off (\(group.maxRelayHops - hopDepth) hops remaining).")
     }
   }
   if let st = stageInstruction?.trimmingCharacters(in: .whitespacesAndNewlines), !st.isEmpty {
-    sys.append("[阶段要求]\n\(st)")
+    sys.append("[Stage requirements]\n\(st)")
   }
   let sysPrompt = sys.joined(separator: "\n\n")
   if sysPrompt.isEmpty { return ("", cleanQ, cleanQ) }
-  let combined = [sysPrompt, "[当前问题]\n\(cleanQ)", "（请直接回答「当前问题」，不要复述上方方括号标题）"].joined(separator: "\n\n")
+  let combined = [sysPrompt, "[Current question]\n\(cleanQ)", "(Please answer the "Current question" directly; do not repeat the bracketed headings above.)"].joined(separator: "\n\n")
   return (sysPrompt, cleanQ, combined)
 }
 
 func buildReviewStageInstruction(stage: String, draftText: String, draftAuthor: String, critiques: [(String, String)] = []) -> String {
   if stage == "draft" {
-    return "你负责「方案初稿」阶段：请先给出一份结构清晰、可落地的首版方案或核心解答，供后续成员交叉评审。"
+    return "You are responsible for the "Draft proposal" stage: please first provide a clear, actionable first draft or core answer for later cross-review by other members."
   }
   if stage == "critique" {
-    return "你负责「交叉评审」阶段。以下是「\(draftAuthor)」提交的方案初稿：\n---\n\(draftText.prefix(3500))\n---\n请重点指出遗漏、边界风险或可优化点，并提出具体改进建议。"
+    return "You are responsible for the "Cross-review" stage. Here is the draft proposal submitted by "\(draftAuthor)":\n---\n\(draftText.prefix(3500))\n---\nPlease focus on gaps, edge-case risks, or areas for improvement, and suggest concrete improvements."
   }
-  let summary = critiques.map { "【\($0.0) 评审意见】\n\($0.1.prefix(1800))" }.joined(separator: "\n\n")
-  return "你负责「综合定稿」阶段。以下是「\(draftAuthor)」初稿与评审意见：\n--- 初稿 ---\n\(draftText.prefix(2500))\n--- 评审意见 ---\n\(summary.prefix(4000))\n---\n请吸收合理建议输出最终定稿结论。"
+  let summary = critiques.map { "[Review feedback from \($0.0)]\n\($0.1.prefix(1800))" }.joined(separator: "\n\n")
+  return "You are responsible for the "Final draft" stage. Here is the draft by "\(draftAuthor)" and the review feedback:\n--- Draft ---\n\(draftText.prefix(2500))\n--- Review feedback ---\n\(summary.prefix(4000))\n---\nPlease incorporate the reasonable suggestions and produce the final version."
 }
 
 func summarizeLatestRound(_ group: GroupChatRecord) -> String? {
@@ -181,10 +181,10 @@ func summarizeLatestRound(_ group: GroupChatRecord) -> String? {
   let replies = group.messages[(lastUserIdx + 1)...].filter { $0.role == "assistant" && $0.status == "done" && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   guard !replies.isEmpty else { return nil }
   let topic = userMsg.content.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).prefix(42)
-  var lines = ["[本轮结论汇总 · \(topic)]"]
+  var lines = ["[Round summary · \(topic)]"]
   for r in replies {
     let snip = r.content.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).prefix(320)
-    let st = r.stageLabel.map { "（\($0)）" } ?? ""
+    let st = r.stageLabel.map { "(\($0))" } ?? ""
     lines.append("- \(r.senderName)\(st): \(snip)")
   }
   return lines.joined(separator: "\n")

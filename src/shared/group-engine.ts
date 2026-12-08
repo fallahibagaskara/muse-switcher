@@ -171,13 +171,13 @@ export function selectAutoChannelAccount(
   excluded: MemberKey[]
 ): EligibleMember {
   const now = ctx.nowMs ?? Date.now();
-  const channelLabel = channel === "muse" ? "Muse" : channel === "api" ? "OpenAI API" : "本地 CLI";
+  const channelLabel = channel === "muse" ? "Muse" : channel === "api" ? "OpenAI API" : "Local CLI";
   const candidatesRaw = eligibleMembers.filter(
     (m) => m.key.kind === channel && !excluded.some((ex) => memberKeysEqual(ex, m.key))
   );
 
   if (candidatesRaw.length === 0) {
-    throw new Error(`渠道「${channelLabel}」下暂无可用成员`);
+    throw new Error(`No members available in the "${channelLabel}" channel`);
   }
 
   const usable: Array<{
@@ -228,7 +228,7 @@ export function selectAutoChannelAccount(
   }
 
   if (usable.length === 0) {
-    throw new Error(`渠道「${channelLabel}」下所有账号额度已耗尽或待授权`);
+    throw new Error(`All accounts in the "${channelLabel}" channel are out of quota or awaiting authorization`);
   }
 
   const stickyKey = ctx.stickyChannelAccount.get(`${ctx.group.id}:${channel}`);
@@ -282,14 +282,14 @@ export function buildGroupMemberPrompt(params: {
   const sysSections: string[] = [];
   if (includeKnowledge) {
     if (myRole) {
-      sysSections.push(`你的群聊角色：${myRole}（请侧重从该视角回答）。`);
+      sysSections.push(`Your group chat role: ${myRole} (please answer mainly from this perspective).`);
     }
     if (group.sharedContext.trim()) {
-      sysSections.push(`[共享上下文]\n${group.sharedContext.trim().slice(0, 3200)}`);
+      sysSections.push(`[Shared context]\n${group.sharedContext.trim().slice(0, 3200)}`);
     }
     if (allSkills.length > 0) {
-      const lines = allSkills.map((sk) => `- 《${sk.name.trim()}》：${sk.content.trim()}`);
-      sysSections.push(`[已启用技能]\n${lines.join("\n").slice(0, 4200)}`);
+      const lines = allSkills.map((sk) => `- "${sk.name.trim()}": ${sk.content.trim()}`);
+      sysSections.push(`[Enabled skills]\n${lines.join("\n").slice(0, 4200)}`);
     }
   }
 
@@ -299,14 +299,14 @@ export function buildGroupMemberPrompt(params: {
       .map((m) => `@${m.alias}`);
     if (peers.length > 0 && hopDepth < group.maxRelayHops) {
       sysSections.push(
-        `[A2A 接力规则] 你是「${memberAlias}」。若需要其他成员继续补充或验证，可在回复末尾用 ${peers.join(" / ")} 点名接力（剩余可接力 ${group.maxRelayHops - hopDepth} 跳）；若结论已完整则无需点名。`
+        `[A2A relay rules] You are "${memberAlias}". If you need another member to continue, add to, or verify your answer, mention them at the end of your reply with ${peers.join(" / ")} (${group.maxRelayHops - hopDepth} relay hop(s) remaining); if your conclusion is complete, no mention is needed.`
       );
     }
   }
 
   const stageClean = (stageInstruction || "").trim();
   if (stageClean) {
-    sysSections.push(`[阶段要求]\n${stageClean}`);
+    sysSections.push(`[Stage requirements]\n${stageClean}`);
   }
 
   const systemPrompt = sysSections.join("\n\n");
@@ -318,8 +318,8 @@ export function buildGroupMemberPrompt(params: {
 
   const combinedWebPrompt = [
     systemPrompt,
-    `[当前问题]\n${userPrompt}`,
-    "（请直接回答「当前问题」，不要复述上方方括号标题）",
+    `[Current question]\n${userPrompt}`,
+    "(Answer the 'Current question' directly; do not repeat the bracketed headings above)",
   ].join("\n\n");
 
   return { systemPrompt, userPrompt, combinedWebPrompt };
@@ -332,28 +332,28 @@ export function buildReviewStageInstruction(
   critiques: Array<{ author: string; content: string }> = []
 ): string {
   if (stage === "draft") {
-    return "你负责「方案初稿」阶段：请先给出一份结构清晰、可落地的首版方案或核心解答，供后续成员交叉评审。";
+    return "You are responsible for the 'Draft proposal' stage: first provide a clear, actionable first draft or core answer for other members to cross-review.";
   }
   if (stage === "critique") {
     return [
-      `你负责「交叉评审」阶段。以下是「${draftAuthor}」提交的方案初稿：`,
+      `You are responsible for the "Cross-review" stage. Here is the draft proposal submitted by "${draftAuthor}":`,
       "---",
       draftText.slice(0, 3500),
       "---",
-      "请重点指出该初稿的遗漏、边界风险、假设漏洞或可优化点，并提出具体改进建议。",
+      "Focus on gaps, edge-case risks, flawed assumptions, or areas for improvement in this draft, and suggest specific improvements.",
     ].join("\n");
   }
   const critiqueSummary = critiques
-    .map((c) => `【${c.author} 评审意见】\n${c.content.slice(0, 1800)}`)
+    .map((c) => `[Review feedback from ${c.author}]\n${c.content.slice(0, 1800)}`)
     .join("\n\n");
   return [
-    `你负责「综合定稿」阶段。以下是「${draftAuthor}」的方案初稿与评审意见：`,
-    "--- 初稿 ---",
+    `You are responsible for the "Final synthesis" stage. Here is the draft proposal by "${draftAuthor}" along with the review feedback:`,
+    "--- Draft ---",
     draftText.slice(0, 2500),
-    "--- 评审意见 ---",
+    "--- Review feedback ---",
     critiqueSummary.slice(0, 4000),
     "---",
-    "请吸收合理建议、修正已发现问题，输出最终定稿结论。",
+    "Incorporate the reasonable suggestions, fix the issues found, and produce the final conclusion.",
   ].join("\n");
 }
 
@@ -373,10 +373,10 @@ export function summarizeLatestRoundForContext(group: GroupChatRecord): string |
   if (replies.length === 0) return null;
 
   const topic = userMsg.content.replace(/\s+/g, " ").trim().slice(0, 42);
-  const lines = [`[本轮结论汇总 · ${topic}]`];
+  const lines = [`[Summary of this round's conclusions · ${topic}]`];
   for (const rep of replies) {
     const snippet = rep.content.replace(/\s+/g, " ").trim().slice(0, 320);
-    const stageTag = rep.stageLabel ? `（${rep.stageLabel}）` : "";
+    const stageTag = rep.stageLabel ? `(${rep.stageLabel})` : "";
     lines.push(`- ${rep.senderName}${stageTag}: ${snippet}`);
   }
   return lines.join("\n");

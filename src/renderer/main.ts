@@ -1,5 +1,5 @@
 import qrcode from "qrcode-generator";
-import { formatRemainingExpiry } from "../shared/quota";
+import { evaluateAccountQuota, formatRemainingExpiry } from "../shared/quota";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
@@ -167,88 +167,88 @@ function diagnoseRelayLogText(raw: string): {
   if (/Could not detect a directory containing static files/i.test(txt)) {
     return {
       status: "err",
-      title: "部署目录或命令不对（误触发了静态网站检测）",
-      reason: "你在错误的目录下执行了部署命令（没有读到 relay-worker/wrangler.toml），导致 Wrangler 误以为你要部署一个静态网页。",
-      solution: "请先 cd 进入仓库里的 relay-worker 文件夹，再执行 npx wrangler deploy（不要用 pages deploy）。",
+      title: "Wrong deploy directory or command (static-site detection was triggered by mistake)",
+      reason: "You ran the deploy command from the wrong directory (relay-worker/wrangler.toml was not found), so Wrangler assumed you were deploying a static site.",
+      solution: "First cd into the relay-worker folder in the repo, then run npx wrangler deploy (do not use pages deploy).",
       fixCommand: "cd relay-worker && npx wrangler deploy",
     };
   }
   if (/new_sqlite_classes|must use.*sqlite|Durable Objects.*free plan|10097/i.test(txt)) {
     return {
       status: "err",
-      title: "Cloudflare 免费版需使用 SQLite Durable Object 迁移",
-      reason: "免费账号部署 Durable Objects 必须使用 new_sqlite_classes（本仓库最新版本已内置此配置）。",
-      solution: "请确保拉取了最新的 relay-worker/wrangler.toml，并在 relay-worker 目录重新执行部署。",
+      title: "Cloudflare free plan requires the SQLite Durable Object migration",
+      reason: "Deploying Durable Objects on a free account requires new_sqlite_classes (already included in the latest version of this repo).",
+      solution: "Make sure you have pulled the latest relay-worker/wrangler.toml, then deploy again from the relay-worker directory.",
       fixCommand: "cd relay-worker && npx wrangler deploy",
     };
   }
   if (/workers\.dev subdomain|register a workers\.dev|10063/i.test(txt)) {
     return {
       status: "warn",
-      title: "Cloudflare 账号尚未开通 workers.dev 子域名",
-      reason: "新注册的 Cloudflare 账号首次部署 Worker 前，需要先在网页后台免费领取一个 workers.dev 子域名。",
-      solution: "打开 dash.cloudflare.com → 左侧「Workers & Pages」→ 按提示设置一次免费子域名，然后重新运行部署命令即可。",
+      title: "Cloudflare account has no workers.dev subdomain yet",
+      reason: "Before deploying a Worker for the first time, a newly registered Cloudflare account needs to claim a free workers.dev subdomain in the web dashboard.",
+      solution: "Open dash.cloudflare.com → “Workers & Pages” on the left → follow the prompts to set up a free subdomain once, then run the deploy command again.",
       fixCommand: "cd relay-worker && npx wrangler deploy",
     };
   }
   if (/Authentication error|not logged in|CLOUDFLARE_API_TOKEN|10000|Unable to authenticate/i.test(txt)) {
     return {
       status: "err",
-      title: "尚未登录 Cloudflare 账号或登录已过期",
-      reason: "终端里的 Wrangler 没有拿到 Cloudflare 授权令牌。",
-      solution: "先运行登录命令在浏览器点「Allow」授权，再执行部署。",
+      title: "Not signed in to Cloudflare, or the sign-in has expired",
+      reason: "Wrangler in the terminal has no Cloudflare authorization token.",
+      solution: "Run the login command first and click “Allow” in the browser to authorize, then deploy.",
       fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
     };
   }
   if (/Missing entry-point|No wrangler\.(toml|json)|Could not resolve.*index\.js/i.test(txt)) {
     return {
       status: "err",
-      title: "当前目录缺少中继配置文件（wrangler.toml）",
-      reason: "终端没有处于 relay-worker 目录内。",
-      solution: "请先进入 muse-switcher 仓库的 relay-worker 目录再执行部署。",
+      title: "Current directory is missing the relay config file (wrangler.toml)",
+      reason: "The terminal is not inside the relay-worker directory.",
+      solution: "Enter the relay-worker directory in the muse-switcher repo first, then deploy.",
       fixCommand: "cd relay-worker && npx wrangler deploy",
     };
   }
   if (/ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|fetch failed|certificate/i.test(txt)) {
     return {
       status: "err",
-      title: "终端网络无法连接 Cloudflare 接口",
-      reason: "当前终端未走代理，或本地网络屏蔽了 api.cloudflare.com。",
-      solution: "请在终端开启代理环境变量（HTTPS_PROXY）或开启系统增强模式后重试部署。",
+      title: "Terminal network cannot reach the Cloudflare API",
+      reason: "The current terminal is not using a proxy, or the local network blocks api.cloudflare.com.",
+      solution: "Set the proxy environment variable (HTTPS_PROXY) in the terminal, or turn on system enhanced mode, then retry the deploy.",
     };
   }
   if (/Uploaded|Published|Deployed/i.test(txt) && extractedUrl) {
     return {
       status: "ok",
-      title: "日志显示已部署成功！正在自动为你实测连通性…",
-      reason: `已从日志中识别到中继地址：${extractedUrl}`,
-      solution: "已自动填入上方输入框并开始实测 /health 与加密通道握手，请看上方检测结果。",
+      title: "Logs show the deploy succeeded! Testing connectivity for you…",
+      reason: `Relay address identified from the logs: ${extractedUrl}`,
+      solution: "It has been filled into the input above and /health plus the encrypted-channel handshake are being tested — see the results above.",
       extractedUrl,
     };
   }
   if (extractedUrl) {
     return {
       status: "ok",
-      title: "已识别到中继地址，正在自动实测是否可用…",
-      reason: `识别到地址：${extractedUrl}`,
-      solution: "已自动填入上方输入框并开始 3 项连通性自检，几秒后就能看到到底好没好。",
+      title: "Relay address identified, testing whether it works…",
+      reason: `Address identified: ${extractedUrl}`,
+      solution: "It has been filled into the input above and 3 connectivity self-checks are running — you will see the result in a few seconds.",
       extractedUrl,
     };
   }
   if (/ERROR|✘|failed|Exception|TypeError/i.test(txt)) {
     return {
       status: "err",
-      title: "检测到终端报错",
-      reason: "这条日志包含错误输出，尚未完成 Worker 部署。",
-      solution: "请确认：1) Node.js >= 18；2) 终端当前目录是 relay-worker；3) 已运行 npx wrangler login 登录 Cloudflare。",
+      title: "Terminal error detected",
+      reason: "This log contains error output; the Worker deploy has not finished.",
+      solution: "Please check: 1) Node.js >= 18; 2) the terminal is in the relay-worker directory; 3) you have run npx wrangler login to sign in to Cloudflare.",
       fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
     };
   }
   return {
     status: "warn",
-    title: "未识别到具体错误或中继域名",
-    reason: "你可以粘贴完整的终端输出（含报错行或 workers.dev 网址），或直接在上方输入中继地址点「测试中继」。",
-    solution: "标准一键部署命令如下：",
+    title: "No specific error or relay domain identified",
+    reason: "You can paste the full terminal output (including error lines or a workers.dev URL), or enter the relay address above and click “Test relay”.",
+    solution: "The standard one-click deploy command is:",
     fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
   };
 }
@@ -260,7 +260,7 @@ function makeQrSvg(text: string): string {
     qr.make();
     return qr.createSvgTag({ scalable: true, margin: 2 });
   } catch {
-    return `<div class="hint-text">二维码生成失败</div>`;
+    return `<div class="hint-text">Failed to generate QR code</div>`;
   }
 }
 
@@ -357,9 +357,9 @@ function memberId(k: MemberKey): string {
 function resolveMemberName(k: MemberKey): string {
   if (!snapshot) return k.id;
   if (k.kind === "muse") {
-    return snapshot.accounts.find((a) => a.id === k.id)?.alias || "已删除 Muse 账号";
+    return snapshot.accounts.find((a) => a.id === k.id)?.alias || "Deleted Muse account";
   }
-  return snapshot.externalAgents.find((e) => e.id === k.id)?.name || "外部 Agent";
+  return snapshot.externalAgents.find((e) => e.id === k.id)?.name || "External Agent";
 }
 
 function getActiveGroup(): GroupChatRecord | null {
@@ -397,16 +397,16 @@ function summarizeDownloads(items: DownloadItemRecord[] | undefined) {
     ? `${formatDownloadSize(received)} / ${formatDownloadSize(total)}`
     : received > 0
       ? `${formatDownloadSize(received)}`
-      : "准备中…";
+      : "Preparing…";
   return { list, active, done, received, total, hasKnownTotal, pct, metaText };
 }
 
 function renderSidebarDownloadPill(): string {
   const summary = summarizeDownloads(snapshot?.downloads);
   if (summary.active.length > 0) {
-    const label = `${summary.active.length} 个文件`;
+    const label = `${summary.active.length} files`;
     return `
-      <button class="dl-pill" id="btn-open-downloads-modal" title="查看下载进度与文件">
+      <button class="dl-pill" id="btn-open-downloads-modal" title="View download progress and files">
         <span class="dl-pill-count">${esc(label)}</span>
         <span class="dl-pill-meta" data-dl-pill-meta="1">${esc(summary.metaText)}</span>
         <span class="dl-pill-chev" aria-hidden="true">
@@ -421,9 +421,9 @@ function renderSidebarDownloadPill(): string {
   if (summary.done.length > 0) {
     const latest = summary.done[0];
     return `
-      <button class="dl-pill done" id="btn-open-downloads-modal" title="查看最近下载的文件">
+      <button class="dl-pill done" id="btn-open-downloads-modal" title="View recently downloaded files">
         <span class="dl-pill-dot"></span>
-        <span class="dl-pill-count">已保存 ${summary.done.length} 个</span>
+        <span class="dl-pill-count">${summary.done.length} saved</span>
         <span class="dl-pill-meta">${esc(latest.filename)}</span>
         <span class="dl-pill-chev" aria-hidden="true">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
@@ -438,7 +438,7 @@ function renderSidebarDownloadPill(): string {
 }
 
 function sectionHasSidebar(sec: AppSection): boolean {
-  return sec === "accounts" || sec === "groups" || sec === "skills_plugins";
+  return sec === "dashboard" || sec === "accounts" || sec === "groups" || sec === "skills_plugins";
 }
 
 // ------------------------------------------------------------------ Unified Top Bar
@@ -453,21 +453,21 @@ function renderTopBar(): string {
   let updateBtnHtml = "";
   if (upd?.status === "downloading" || upd?.status === "installing") {
     const pct = Math.round((upd.progress || 0) * 100);
-    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} 更新中 ${pct}%</button>`;
+    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} Updating ${pct}%</button>`;
   } else if (upd?.hasUpdate && upd.latestVersion) {
-    updateBtnHtml = `<button class="update-pill pulse" id="btn-open-update-modal" data-no-drag="1" title="发现新版本，点击查看并自动更新">${ICO.sparkles} 更新 v${esc(upd.latestVersion)}</button>`;
+    updateBtnHtml = `<button class="update-pill pulse" id="btn-open-update-modal" data-no-drag="1" title="New version available — click to view and update automatically">${ICO.sparkles} Update v${esc(upd.latestVersion)}</button>`;
   }
 
-  let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 添加账号</button>`;
+  let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} Add account</button>`;
   if (sec === "groups") {
-    primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 新建群聊</button>`;
+    primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} New group chat</button>`;
   } else if (sec === "skills_plugins") {
     primaryCta =
       skillsTab === "skills"
-        ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 新建 Skill</button>`
-        : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 安装插件</button>`;
+        ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} New Skill</button>`
+        : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} Install plugin</button>`;
   } else if (sec === "sync" || sec === "settings") {
-    primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">返回工作台</button>`;
+    primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">Back to workspace</button>`;
   }
 
   const pendingAuthIds = new Set(
@@ -480,7 +480,7 @@ function renderTopBar(): string {
       <div class="topbar-left">
         ${
           hasSidebar
-            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `有 ${pendingAuthCount} 个账号等待确认，展开侧栏查看` : "展开 / 收起侧栏 (⌘\\)"}">${ICO.sidebar}</button>`
+            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `${pendingAuthCount} accounts awaiting confirmation — expand the sidebar to review` : "Expand / collapse sidebar (⌘\\)"}">${ICO.sidebar}</button>`
             : ""
         }
         <div class="brand-pill">
@@ -490,12 +490,16 @@ function renderTopBar(): string {
       </div>
 
       <nav class="topbar-nav" data-no-drag="1">
+        <button class="nav-pill ${sec === "dashboard" ? "active" : ""}" data-nav="dashboard">
+          ${ICO.home}
+          <span>Dashboard</span>
+        </button>
         <button class="nav-pill ${sec === "accounts" ? "active" : ""}" data-nav="accounts">
           ${ICO.layers}
-          <span>工作台</span>
+          <span>Workspace</span>
           ${
             pendingAuthCount > 0
-              ? `<span class="nav-alert-pill" title="${pendingAuthCount} 个账号等待确认/批准">待确认 ${pendingAuthCount}</span>`
+              ? `<span class="nav-alert-pill" title="${pendingAuthCount} accounts awaiting confirmation/approval">${pendingAuthCount} awaiting confirmation</span>`
               : snapshot.accounts.length > 0
                 ? `<span class="nav-count">${snapshot.accounts.length}</span>`
                 : ""
@@ -503,21 +507,21 @@ function renderTopBar(): string {
         </button>
         <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups">
           ${ICO.groups}
-          <span>群聊室</span>
+          <span>Group chats</span>
           ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
         </button>
         <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
           ${ICO.puzzle}
-          <span>技能插件</span>
+          <span>Skills & plugins</span>
         </button>
       </nav>
 
       <div class="topbar-right">
         ${updateBtnHtml}
-        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? "手机互联运行中 · 点击查看扫码配对" : "手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号"}">${ICO.phone}</button>
-        <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
-        <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
-        <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
+        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? "Phone Link running · Click to view QR pairing" : "Phone Link (Muse Relay) · Scan with your phone to connect multiple Muse accounts"}">${ICO.phone}</button>
+        <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="Encrypted backup & WebDAV sync">${ICO.sync}</button>
+        <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="Preferences & check for updates">${ICO.settings}</button>
+        <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="Switch light/dark theme">${isDark ? ICO.sun : ICO.moon}</button>
         <div class="top-divider"></div>
         ${primaryCta}
       </div>
@@ -582,9 +586,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       </div>
     `;
   } else if (acc.quotaText && acc.quotaText !== "正在同步额度…") {
-    quotaHtml = `<div class="quota-box"><div class="quota-row"><span>额度</span><strong>${esc(acc.quotaText)}</strong></div></div>`;
+    quotaHtml = `<div class="quota-box"><div class="quota-row"><span>Quota</span><strong>${esc(acc.quotaText)}</strong></div></div>`;
   } else if (isSyncing && acc.authState !== "logged_out") {
-    quotaHtml = `<div class="quota-box"><div class="quota-row"><span style="color:var(--text-muted)">正在同步额度与状态…</span></div><div class="quota-bar"><div class="quota-fill syncing" style="width:45%"></div></div></div>`;
+    quotaHtml = `<div class="quota-box"><div class="quota-row"><span style="color:var(--text-muted)">Syncing quota and status…</span></div><div class="quota-bar"><div class="quota-fill syncing" style="width:45%"></div></div></div>`;
   }
 
   // Only the currently active account is expanded; prewarmed background accounts stay cleanly collapsed
@@ -594,18 +598,18 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     acc.note ||
     (acc.authState === "authenticated"
       ? isSyncing
-        ? "已登录 · 正在同步邮箱与额度…"
-        : "已登录（点邮箱图标识别）"
-      : "待登录");
+        ? "Signed in · Syncing email and quota…"
+        : "Signed in (click the email icon to identify)"
+      : "Awaiting sign-in");
 
   if (!isExpanded) {
     let compactBarPct: number | null = null;
     let compactBarCls = "";
     let compactQuotaLabel = "";
     if (acc.authState === "logged_out") {
-      compactQuotaLabel = "未登录";
+      compactQuotaLabel = "Not signed in";
     } else if (pageErr) {
-      compactQuotaLabel = "状态异常";
+      compactQuotaLabel = "Status error";
     } else if (acc.quotaDetail) {
       const d = acc.quotaDetail;
       const pPct = typeof d.planUsedPercent === "number" ? d.planUsedPercent : null;
@@ -613,7 +617,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       if (pPct !== null && pPct >= 100 && ePct !== null) {
         compactBarPct = ePct;
         compactBarCls = ePct >= 95 ? "danger" : ePct >= 80 ? "warn" : "";
-        compactQuotaLabel = `基础已满 · 额外 ${ePct}%`;
+        compactQuotaLabel = `Basic full · Extra ${ePct}%`;
       } else if (pPct !== null) {
         compactBarPct = pPct;
         compactBarCls = pPct >= 95 ? "danger" : pPct >= 80 ? "warn" : "";
@@ -622,29 +626,29 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         compactQuotaLabel = d.planValue || d.planLabel;
       }
     } else if (isSyncing) {
-      compactQuotaLabel = "同步额度中…";
+      compactQuotaLabel = "Syncing quota…";
     } else if (acc.quotaText && acc.quotaText !== "正在同步额度…") {
       compactQuotaLabel = acc.quotaText;
     } else {
-      compactQuotaLabel = acc.email || "点击切换";
+      compactQuotaLabel = acc.email || "Click to switch";
     }
 
     const compactExpiry =
       acc.authState !== "logged_out"
-        ? expiry.text.replace(/^剩余\s*/, "")
-        : "未登录";
+        ? expiry.text.replace(/^剩余\s*/, "").replace(/ remaining$/, "")
+        : "Not signed in";
 
     const needsAuth = botState === "needs_auth";
-    const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · 等待确认 / 批准，点击前往" : isWarm ? " · 已后台预热，点击秒切" : ""}`;
+    const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · Awaiting confirmation / approval — click to go" : isWarm ? " · Prewarmed in background — click for instant switch" : ""}`;
     const warmPill =
       needsAuth
-        ? `<span class="compact-warm-pill warn pulse-badge">待确认</span>`
+        ? `<span class="compact-warm-pill warn pulse-badge">Awaiting confirmation</span>`
         : botState === "working"
-          ? `<span class="compact-warm-pill working">工作中</span>`
+          ? `<span class="compact-warm-pill working">Working</span>`
           : isWarm
-            ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
+            ? `<span class="compact-warm-pill" title="Prewarmed in background — click for instant switch">Instant switch</span>`
             : "";
-    const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : "";
+    const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="Pinned">${ICO.pin}</span>` : "";
     const tagPills =
       acc.tags && acc.tags.length > 0
         ? `<div class="acc-tag-row compact">${acc.tags.slice(0, 3).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}</div>`
@@ -669,7 +673,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             </div>
             ${
               needsAuth
-                ? `<div class="compact-auth-hint">等待确认 / 批准 · 点击前往处理</div>`
+                ? `<div class="compact-auth-hint">Awaiting confirmation / approval · Click to handle</div>`
                 : `<div class="compact-quota-row">
                     ${
                       isSyncing && compactBarPct === null
@@ -684,9 +688,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ${tagPills}
           </div>
           <div class="compact-hover-ops" data-stop-prop="1">
-            <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
-            <button class="icon-op" data-edit-account="${esc(acc.id)}" title="配置账号">${ICO.sliders}</button>
-            <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
+            <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "Unpin account" : "Pin account"}">${ICO.pin}</button>
+            <button class="icon-op" data-edit-account="${esc(acc.id)}" title="Configure account">${ICO.sliders}</button>
+            <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="Delete account">${ICO.trash}</button>
           </div>
         </div>
       </div>
@@ -700,11 +704,11 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
             ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
-          <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || (botState === "working" ? "Muse Bot 工作中" : botState === "needs_auth" ? "等待授权确认" : acc.authState))}"></span>
+          <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || (botState === "working" ? "Muse Bot is working" : botState === "needs_auth" ? "Awaiting authorization" : acc.authState))}"></span>
         </div>
         <div class="acc-main">
           <div class="acc-name-row">
-            ${acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : ""}
+            ${acc.pinned ? `<span class="acc-pin-badge" title="Pinned">${ICO.pin}</span>` : ""}
             <span class="acc-name">${esc(acc.alias)}</span>
             ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
           </div>
@@ -716,21 +720,21 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       ${quotaHtml}
 
       <div class="acc-meta-row">
-        ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">未登录</span>`}
-        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">独立代理</span>` : ""}
-        ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
-        ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
+        ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">Not signed in</span>`}
+        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">Dedicated proxy</span>` : ""}
+        ${botState === "working" ? `<span class="badge">Working</span>` : botState === "needs_auth" ? `<span class="badge warn">Awaiting authorization</span>` : isWarm ? `<span class="badge ok">Online</span>` : ""}
+        ${isSyncing ? `<span class="badge muted">Syncing…</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
       </div>
 
       <div class="acc-ops" data-stop-prop="1">
-        <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="账号设置 / 标签 / 代理 / Cookie">${ICO.sliders} 配置</button>
+        <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="Account settings / Tags / Proxy / Cookie">${ICO.sliders} Configure</button>
         <div class="spacer"></div>
-        <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
-        <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="复制 Cookie (Netscape)">${ICO.cookie}</button>
-        <button class="icon-op" data-meta-center="${esc(acc.id)}" title="打开 Meta 账户中心识别邮箱">${ICO.mail}</button>
-        <button class="icon-op" data-clear-account="${esc(acc.id)}" title="清理容器并重新登录">${ICO.logout}</button>
-        <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
+        <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "Unpin account" : "Pin account"}">${ICO.pin}</button>
+        <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="Copy Cookie (Netscape)">${ICO.cookie}</button>
+        <button class="icon-op" data-meta-center="${esc(acc.id)}" title="Open Meta Account Center to identify email">${ICO.mail}</button>
+        <button class="icon-op" data-clear-account="${esc(acc.id)}" title="Clear container and sign in again">${ICO.logout}</button>
+        <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="Delete account">${ICO.trash}</button>
       </div>
     </div>
   `;
@@ -742,14 +746,14 @@ const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/
 function renderSidebarCommunityBanner(): string {
   return `
     <div class="gh-dock">
-      <button class="gh-dock-btn star" data-open-url="${GITHUB_REPO_URL}" title="喜欢请在 GitHub 点个 Star">
+      <button class="gh-dock-btn star" data-open-url="${GITHUB_REPO_URL}" title="Like it? Star us on GitHub">
         <span class="gh-dock-ico">${ICO.github}</span>
         <span>Star</span>
       </button>
       <span class="gh-dock-sep"></span>
-      <button class="gh-dock-btn issue" data-open-url="${GITHUB_ISSUE_URL}" title="需要更多功能？请提 Issue">
+      <button class="gh-dock-btn issue" data-open-url="${GITHUB_ISSUE_URL}" title="Want more features? File an issue">
         <span class="gh-dock-ico">${ICO.messageCircle}</span>
-        <span>提 Issue</span>
+        <span>File an issue</span>
       </button>
     </div>
   `;
@@ -764,7 +768,7 @@ function modKeyLabel(): string {
 }
 
 function revealInFolderLabel(): string {
-  return isWinPlatform() ? "在资源管理器中显示" : "在访达中显示";
+  return isWinPlatform() ? "Show in Explorer" : "Show in Finder";
 }
 
 function renderSidebar(): string {
@@ -774,18 +778,18 @@ function renderSidebar(): string {
   const noticeHtml = localToast
     ? `<div class="notice-bar ${localToast.isError ? "error" : ""}">
         <span class="notice-bar-text">${esc(localToast.text)}</span>
-        <button class="notice-bar-close" id="btn-dismiss-notice" title="关闭提示">${ICO.close}</button>
+        <button class="notice-bar-close" id="btn-dismiss-notice" title="Dismiss">${ICO.close}</button>
       </div>`
     : showSnapshotNotice
       ? `<div class="notice-bar">
           <span class="notice-bar-text">${esc(snapshot.notice!)}</span>
-          <button class="notice-bar-close" id="btn-dismiss-notice" title="关闭提示">${ICO.close}</button>
+          <button class="notice-bar-close" id="btn-dismiss-notice" title="Dismiss">${ICO.close}</button>
         </div>`
       : "";
 
   const collapsedCls = sidebarCollapsed ? "collapsed" : "";
 
-  if (snapshot.activeSection === "accounts") {
+  if (snapshot.activeSection === "accounts" || snapshot.activeSection === "dashboard") {
     const q = accountSearch.trim().toLowerCase();
     const allTags = Array.from(
       new Set(snapshot.accounts.flatMap((a) => a.tags || []).map((t) => t.trim()).filter(Boolean))
@@ -810,16 +814,16 @@ function renderSidebar(): string {
     const tagBarHtml =
       allTags.length > 0
         ? `<div class="tag-filter-row">
-            <button class="tag-chip ${selectedAccountTag === "" ? "active" : ""}" data-filter-tag="">全部</button>
+            <button class="tag-chip ${selectedAccountTag === "" ? "active" : ""}" data-filter-tag="">All</button>
             ${allTags.map((t) => `<button class="tag-chip ${selectedAccountTag === t ? "active" : ""}" data-filter-tag="${esc(t)}">${esc(t)}</button>`).join("")}
           </div>`
         : "";
 
     const cards =
       snapshot.accounts.length === 0
-        ? `<div class="hint-text" style="padding:18px 8px;text-align:center">暂无 Muse 账号。<br/>点击右上角「添加账号」开始使用。</div>`
+        ? `<div class="hint-text" style="padding:18px 8px;text-align:center">No Muse accounts yet.<br/>Click “Add account” at the top right to get started.</div>`
         : filtered.length === 0
-          ? `<div class="hint-text" style="padding:16px 8px;text-align:center">未找到匹配的账号。</div>`
+          ? `<div class="hint-text" style="padding:16px 8px;text-align:center">No matching accounts found.</div>`
           : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx)).join("");
 
     const bgPendingAuth = snapshot.accounts.filter(
@@ -829,25 +833,28 @@ function renderSidebar(): string {
     );
     const pendingAuthBanner =
       bgPendingAuth.length > 0
-        ? `<button class="auth-alert-banner" data-select-account="${esc(bgPendingAuth[0].id)}" title="点击立即切换到该账号处理确认">
+        ? `<button class="auth-alert-banner" data-select-account="${esc(bgPendingAuth[0].id)}" title="Click to switch to this account and handle the confirmation">
             <span class="auth-alert-dot"></span>
             <span class="auth-alert-text">${
               bgPendingAuth.length === 1
-                ? `「${esc(bgPendingAuth[0].alias)}」等待确认 / 批准`
-                : `${bgPendingAuth.length} 个账号等待确认：${bgPendingAuth.slice(0, 2).map((a) => esc(a.alias)).join("、")}`
+                ? `“${esc(bgPendingAuth[0].alias)}” awaiting confirmation / approval`
+                : `${bgPendingAuth.length} accounts awaiting confirmation: ${bgPendingAuth.slice(0, 2).map((a) => esc(a.alias)).join(", ")}`
             }</span>
-            <span class="auth-alert-go">前往 →</span>
+            <span class="auth-alert-go">Go →</span>
           </button>`
         : "";
 
     return `
       <aside class="sidebar ${collapsedCls}">
+        <button class="sidebar-nav-item ${snapshot.activeSection === "dashboard" ? "active" : ""}" data-nav="dashboard">
+          <span class="sidebar-nav-left">${ICO.home}<span>Dashboard</span></span>
+        </button>
         <div class="sidebar-top">
           <div class="search-box">
             <span class="search-box-ico">${ICO.search}</span>
-            <input class="search-input" id="account-search-input" placeholder="筛选账号 / 邮箱 / 标签…" value="${esc(accountSearch)}" />
+            <input class="search-input" id="account-search-input" placeholder="Filter accounts / email / tags…" value="${esc(accountSearch)}" />
           </div>
-          <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
+          <button class="icon-op" id="btn-refresh-all" title="Refresh quota for all accounts">${ICO.refresh}</button>
         </div>
         ${tagBarHtml}
         ${pendingAuthBanner}
@@ -856,8 +863,8 @@ function renderSidebar(): string {
         ${renderSidebarDownloadPill()}
         ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
-          <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
-          <span class="kbd">${modKeyLabel()}1-9 切号</span>
+          <span>${snapshot.accounts.length} accounts · ${snapshot.warmAccountIds.length} prewarmed</span>
+          <span class="kbd">${modKeyLabel()}1-9 to switch accounts</span>
         </div>
       </aside>
     `;
@@ -866,28 +873,28 @@ function renderSidebar(): string {
   if (snapshot.activeSection === "groups") {
     const groupCards =
       snapshot.groupChats.length === 0
-        ? `<div class="hint-text" style="padding:18px 8px;text-align:center">暂无群聊。<br/>将多个 Muse 账号或外部 Agent 拉入同一群聊协作。</div>`
+        ? `<div class="hint-text" style="padding:18px 8px;text-align:center">No group chats yet.<br/>Add multiple Muse accounts or external agents to one group chat to collaborate.</div>`
         : snapshot.groupChats
             .map((g) => {
               const active = snapshot!.activeGroupId === g.id;
               const modeLabel =
                 g.workflowMode === "review"
-                  ? "评审流"
+                  ? "Review flow"
                   : g.workflowMode === "a2a_relay"
-                    ? "A2A接力"
-                    : "并行";
+                    ? "A2A handoff"
+                    : "Parallel";
               return `
                 <div class="acc-card ${active ? "active" : ""}" data-select-group="${esc(g.id)}">
                   <div class="acc-name-row">
                     <span class="acc-name">${esc(g.name)}</span>
                     <span class="badge">${modeLabel}</span>
-                    <span class="badge muted">${g.members.length}人</span>
+                    <span class="badge muted">${g.members.length} members</span>
                   </div>
-                  <div class="acc-sub">${g.messages.length} 条消息 · ${g.sharedSkills.filter((s) => s.enabled).length} 技能已启用</div>
+                  <div class="acc-sub">${g.messages.length} messages · ${g.sharedSkills.filter((s) => s.enabled).length} skills enabled</div>
                   <div class="acc-ops" data-stop-prop="1">
-                    <button class="btn xs ghost" data-edit-group="${esc(g.id)}">${ICO.edit} 成员</button>
+                    <button class="btn xs ghost" data-edit-group="${esc(g.id)}">${ICO.edit} Members</button>
                     <div class="spacer"></div>
-                    <button class="icon-op danger" data-delete-group="${esc(g.id)}" title="删除群聊">${ICO.trash}</button>
+                    <button class="icon-op danger" data-delete-group="${esc(g.id)}" title="Delete group chat">${ICO.trash}</button>
                   </div>
                 </div>
               `;
@@ -897,14 +904,14 @@ function renderSidebar(): string {
     return `
       <aside class="sidebar ${collapsedCls}">
         <div class="sidebar-section-head">
-          <span class="sidebar-section-title">群聊列表</span>
+          <span class="sidebar-section-title">Group chat list</span>
           <button class="btn xs" id="btn-manage-ext">${ICO.terminal} API/CLI (${snapshot.externalAgents.length})</button>
         </div>
         ${noticeHtml}
         <div class="sidebar-body">${groupCards}</div>
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
-          <span>${snapshot.groupChats.length} 群聊 · ${snapshot.externalAgents.length} 外部成员</span>
+          <span>${snapshot.groupChats.length} group chats · ${snapshot.externalAgents.length} external members</span>
         </div>
       </aside>
     `;
@@ -916,30 +923,30 @@ function renderSidebar(): string {
   return `
     <aside class="sidebar ${collapsedCls}">
       <div class="sidebar-section-head">
-        <span class="sidebar-section-title">扩展分类</span>
+        <span class="sidebar-section-title">Extension categories</span>
       </div>
       ${noticeHtml}
       <div class="sidebar-body">
         <button class="sidebar-nav-item ${skillsTab === "skills" ? "active" : ""}" data-sp-tab="skills">
-          <span class="sidebar-nav-left">${ICO.book}<span>Skill 技能库</span></span>
+          <span class="sidebar-nav-left">${ICO.book}<span>Skill library</span></span>
           <span class="badge muted">${enabledSkills}/${snapshot.skills.length}</span>
         </button>
         <button class="sidebar-nav-item ${skillsTab === "plugins" ? "active" : ""}" data-sp-tab="plugins">
-          <span class="sidebar-nav-left">${ICO.puzzle}<span>Muse 插件管理</span></span>
+          <span class="sidebar-nav-left">${ICO.puzzle}<span>Muse plugin manager</span></span>
           <span class="badge muted">${enabledPlugins}/${snapshot.plugins.length}</span>
         </button>
         <div class="divider-h"></div>
-        <span class="sidebar-section-title" style="padding:2px 4px">快捷操作</span>
-        <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} 新建自定义 Skill</button>
-        <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} 导入 SKILL.md 文件</button>
-        <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} 扫描本地 Skills 目录</button>
-        <button class="btn sm" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} 安装自定义插件 JSON</button>
-        <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} 从文件导入插件</button>
+        <span class="sidebar-section-title" style="padding:2px 4px">Quick actions</span>
+        <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} New custom Skill</button>
+        <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} Import SKILL.md file</button>
+        <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} Scan local Skills directory</button>
+        <button class="btn sm" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} Install custom plugin JSON</button>
+        <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} Import plugin from file</button>
         <div class="panel-card" style="margin-top:auto;padding:12px">
-          <div class="panel-card-title" style="font-size:12px">${ICO.sparkles} 使用提示</div>
+          <div class="panel-card-title" style="font-size:12px">${ICO.sparkles} Tips</div>
           <div class="hint-text">
-            • 在 Muse 输入框输入 <code>/slug</code> 可直接呼出 Skill 快捷补全。<br/>
-            • 插件支持自动审批、Markdown 导出、CSS 注入与 Webhook。
+            • Type <code>/slug</code> in the Muse input box to bring up Skill quick completion.<br/>
+            • Plugins support auto-approval, Markdown export, CSS injection, and webhooks.
           </div>
         </div>
       </div>
@@ -948,6 +955,88 @@ function renderSidebar(): string {
 }
 
 // ------------------------------------------------------------------ Stages
+
+function renderDashboardStage(): string {
+  if (!snapshot) return `<main class="stage"></main>`;
+  if (snapshot.accounts.length === 0) {
+    return `
+      <main class="stage dotted">
+        <div class="atelier-empty">
+          <div class="atelier-card">
+            <div class="atelier-left">
+              <div class="atelier-emblem">${BRAND_LOGO_SVG}</div>
+              <div class="atelier-kicker">MUSE SWITCHER · MACOS NATIVE</div>
+              <h2>Your accounts,<br/>at a glance</h2>
+              <p>Add your first Muse account to see its quota, session status, and last sync here — then open it in one click.</p>
+              <div class="atelier-actions">
+                <button class="btn primary" id="btn-empty-add">${ICO.plus} Sign in or import a Muse account</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    `;
+  }
+
+  const cards = snapshot.accounts
+    .map((acc) => {
+      const q = evaluateAccountQuota(acc);
+      const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
+      const sessionLabel =
+        acc.authState === "logged_out"
+          ? "Not signed in"
+          : acc.authState === "authenticated"
+            ? `Signed in · ${expiry.text}`
+            : `Session: ${expiry.text}`;
+      const sessionBadgeCls = acc.authState === "logged_out" ? "danger" : q.depleted ? "danger" : q.effectiveUsedPercent >= 80 ? "warn" : "ok";
+
+      let quotaHtml = "";
+      if (acc.quotaDetail) {
+        const d = acc.quotaDetail;
+        const pPct = typeof d.planUsedPercent === "number" ? d.planUsedPercent : null;
+        const pCls = pPct !== null && pPct >= 95 ? "danger" : pPct !== null && pPct >= 80 ? "warn" : "";
+        quotaHtml = `
+          <div class="dash-row"><span class="dash-muted">Quota · </span>${esc(d.planLabel)}${pPct !== null ? ` · ${pPct}% used` : ""}${d.planValue ? ` (${esc(d.planValue)})` : ""}</div>
+          ${pPct !== null ? `<div class="dash-quota-bar"><div class="dash-quota-fill ${pCls}" style="width:${Math.min(100, pPct)}%"></div></div>` : ""}
+          ${d.extraLabel ? `<div class="dash-row"><span class="dash-muted">Extra · </span>${esc(d.extraLabel)}${typeof d.extraUsedPercent === "number" ? ` · ${d.extraUsedPercent}% used` : ""}${d.extraValue ? ` (${esc(d.extraValue)})` : ""}</div>` : ""}`;
+      } else if (acc.quotaText && acc.quotaText !== "正在同步额度…") {
+        quotaHtml = `<div class="dash-row"><span class="dash-muted">Quota · </span>${esc(acc.quotaText)}</div>`;
+      } else {
+        quotaHtml = `<div class="dash-row"><span class="dash-muted">Quota · </span>Syncing quota…</div>`;
+      }
+
+      const lastSynced = acc.lastSyncedAtMs
+        ? new Date(acc.lastSyncedAtMs).toLocaleString()
+        : "Never synced";
+
+      return `
+        <div class="dash-card">
+          <div class="dash-card-head">
+            <div class="dash-card-name">${esc(acc.alias)}${acc.email ? ` <span class="dash-muted">· ${esc(acc.email)}</span>` : ""}</div>
+            <span class="badge ${sessionBadgeCls}">${esc(sessionLabel)}</span>
+          </div>
+          ${quotaHtml}
+          <div class="dash-row"><span class="dash-muted">Last synced · </span>${esc(lastSynced)}</div>
+          <div class="dash-actions">
+            <button class="btn primary sm" data-dash-open="${esc(acc.id)}">Open account</button>
+            <button class="btn sm" data-dash-usage="${esc(acc.id)}">View usage</button>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  return `
+    <main class="stage">
+      <div class="stage-body">
+        <div class="centered-canvas" style="max-width:1020px">
+          <div class="dash-head"><h2>Dashboard</h2></div>
+          <p class="dash-sub">${snapshot.accounts.length} account${snapshot.accounts.length === 1 ? "" : "s"} · ${snapshot.warmAccountIds.length} prewarmed · click a card's button to open it</p>
+          <div class="dash-grid">${cards}</div>
+        </div>
+      </div>
+    </main>
+  `;
+}
 
 function renderAccountsStage(): string {
   const acc = getActiveAccount();
@@ -959,19 +1048,19 @@ function renderAccountsStage(): string {
             <div class="atelier-left">
               <div class="atelier-emblem">${BRAND_LOGO_SVG}</div>
               <div class="atelier-kicker">MUSE SWITCHER · MACOS NATIVE</div>
-              <h2>在一个桌面里，<br/>并行驾驭多个 Muse</h2>
-              <p>告别浏览器反复扫码与 Cookie 串号。为每个 Meta Muse 账号分配独立 WebKit 容器、独立代理与额度探测，同时支持多号群聊与 SKILL.md 扩展。</p>
+              <h2>Drive multiple Muse accounts<br/>in parallel, from one desktop</h2>
+              <p>No more repeated QR scans in the browser or cookies leaking between accounts. Each Meta Muse account gets its own WebKit container, proxy, and quota detection — plus multi-account group chats and SKILL.md extensions.</p>
               <div class="atelier-actions">
-                <button class="btn primary" id="btn-empty-add">${ICO.plus} 登录或导入 Muse 账号</button>
-                <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
+                <button class="btn primary" id="btn-empty-add">${ICO.plus} Sign in or import a Muse account</button>
+                <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.6.3")}</span>
+                <span>Current version v${esc(snapshot?.appVersion || "1.6.3")}</span>
                 <span>·</span>
-                <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
+                <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">Check for updates</button>
                 <span>·</span>
-                <button class="btn xs ghost" data-open-url="${GITHUB_REPO_URL}" title="喜欢请在 GitHub 点个 Star" style="padding:1px 6px">${ICO.github} Star</button>
-                <button class="btn xs ghost" data-open-url="${GITHUB_ISSUE_URL}" title="需要更多功能？请提 Issue" style="padding:1px 6px">${ICO.messageCircle} 反馈</button>
+                <button class="btn xs ghost" data-open-url="${GITHUB_REPO_URL}" title="Like it? Star us on GitHub" style="padding:1px 6px">${ICO.github} Star</button>
+                <button class="btn xs ghost" data-open-url="${GITHUB_ISSUE_URL}" title="Want more features? File an issue" style="padding:1px 6px">${ICO.messageCircle} Feedback</button>
               </div>
             </div>
             <div class="atelier-right">
@@ -979,30 +1068,30 @@ function renderAccountsStage(): string {
                 <div class="atelier-step">
                   <div class="step-num">01</div>
                   <div>
-                    <strong>原生容器隔离</strong>
-                    <span>每个账号独占独立 WKWebsiteDataStore、Cookie、代理与时区，无刷新秒切不串号。</span>
+                    <strong>Native container isolation</strong>
+                    <span>Each account has its own WKWebsiteDataStore, cookies, proxy, and time zone — instant switching with no refresh and no cross-account leaks.</span>
                   </div>
                 </div>
                 <div class="atelier-step">
                   <div class="step-num">02</div>
                   <div>
-                    <strong>多号协同群聊</strong>
-                    <span>将多个 Muse 与外部 API/CLI 拉入同一群聊，支持并行讨论、评审流与按额度智能选号。</span>
+                    <strong>Multi-account group chats</strong>
+                    <span>Bring multiple Muse accounts and external API/CLI agents into one group chat, with parallel discussion, review flows, and smart account selection by quota.</span>
                   </div>
                 </div>
                 <div class="atelier-step">
                   <div class="step-num">03</div>
                   <div>
-                    <strong>技能与插件工作流</strong>
-                    <span>兼容标准 SKILL.md、页内 /slash 技能补全、工具权限自动审批与对话一键导出。</span>
+                    <strong>Skill & plugin workflows</strong>
+                    <span>Compatible with standard SKILL.md, in-page /slash skill completion, automatic tool-permission approval, and one-click conversation export.</span>
                   </div>
                 </div>
               </div>
               <div class="atelier-shortcuts">
-                <span>快捷键：</span>
-                <span class="kbd" style="margin-left:0">⌘1–9 切号</span>
-                <span class="kbd" style="margin-left:0">⌘[ / ] 上下号</span>
-                <span class="kbd" style="margin-left:0">⌘\\ 侧栏</span>
+                <span>Shortcuts:</span>
+                <span class="kbd" style="margin-left:0">⌘1–9 switch accounts</span>
+                <span class="kbd" style="margin-left:0">⌘[ / ] prev / next account</span>
+                <span class="kbd" style="margin-left:0">⌘\\ sidebar</span>
               </div>
             </div>
           </div>
@@ -1026,9 +1115,9 @@ function renderAccountsStage(): string {
     <main class="stage">
       <div class="subbar">
         <div class="nav-icon-group">
-          <button class="icon-op" id="btn-muse-back" title="后退">${ICO.arrowLeft}</button>
-          <button class="icon-op" id="btn-muse-forward" title="前进">${ICO.arrowRight}</button>
-          <button class="icon-op" id="btn-muse-home" title="新建对话 / 回到 Muse 首页">${ICO.home}</button>
+          <button class="icon-op" id="btn-muse-back" title="Back">${ICO.arrowLeft}</button>
+          <button class="icon-op" id="btn-muse-forward" title="Forward">${ICO.arrowRight}</button>
+          <button class="icon-op" id="btn-muse-home" title="New chat / Back to Muse home">${ICO.home}</button>
         </div>
         <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${acc.avatarUrl ? "" : `background:${grad}`}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
@@ -1038,34 +1127,34 @@ function renderAccountsStage(): string {
         <div class="spacer"></div>
         ${
           hasMultipleAccounts
-            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="自动切换到剩余额度最充裕的账号">${ICO.zap} ${isQuotaTight ? "额度将满 · 切充裕号" : "最充裕号"}</button>
-               <button class="btn sm" id="btn-continue-best" title="提取当前对话上下文，切到额度最充裕账号继续聊">${ICO.cornerUpRight} 续聊</button>`
+            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="Automatically switch to the account with the most remaining quota">${ICO.zap} ${isQuotaTight ? "Quota almost full · Switch to a fuller account" : "Fullest account"}</button>
+               <button class="btn sm" id="btn-continue-best" title="Extract the current chat context and continue on the account with the most quota">${ICO.cornerUpRight} Continue chat</button>`
             : ""
         }
-        <button class="btn sm" id="btn-open-spaces" title="打开 Muse Spaces">${ICO.layout} Spaces</button>
-        <button class="btn sm" id="btn-export-md" title="导出当前 Muse 对话为 Markdown">${ICO.download} 导出</button>
-        <button class="btn sm" id="btn-refresh-cur-quota" title="同步当前账号额度">${ICO.zap} 额度</button>
-        <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
-        <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
+        <button class="btn sm" id="btn-open-spaces" title="Open Muse Spaces">${ICO.layout} Spaces</button>
+        <button class="btn sm" id="btn-export-md" title="Export the current Muse chat as Markdown">${ICO.download} Export</button>
+        <button class="btn sm" id="btn-refresh-cur-quota" title="Sync current account quota">${ICO.zap} Quota</button>
+        <button class="icon-op" id="btn-muse-copy-url" title="Copy current page link">${ICO.link}</button>
+        <button class="icon-op" id="btn-reload-muse" title="Refresh current page">${ICO.refresh}</button>
       </div>
       <div class="prompt-bar">
-        <span class="prompt-bar-label">${ICO.sparkles} 常用指令</span>
+        <span class="prompt-bar-label">${ICO.sparkles} Quick prompts</span>
         <div class="prompt-pills">
           ${quickPrompts
             .map(
               (qp) =>
-                `<button class="prompt-pill" data-run-prompt="${esc(qp.id)}" title="${esc(qp.content)}（点击填入，Shift+点击直接发送）">${esc(qp.label)}</button>`
+                `<button class="prompt-pill" data-run-prompt="${esc(qp.id)}" title="${esc(qp.content)}(Click to insert, Shift+Click to send directly)">${esc(qp.label)}</button>`
             )
             .join("")}
-          <button class="prompt-pill manage" id="btn-manage-prompts" title="管理自定义常用指令">${ICO.plus} 管理</button>
+          <button class="prompt-pill manage" id="btn-manage-prompts" title="Manage custom quick prompts">${ICO.plus} Manage</button>
         </div>
         <select class="select prompt-skill-select" id="quick-inject-skill">
-          <option value="">快捷注入 Skill…</option>
+          <option value="">Quick inject Skill…</option>
           ${skillOptions}
         </select>
       </div>
       <div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
-        <p>正在呈现「${esc(acc.alias)}」的独立 Muse 会话容器…</p>
+        <p>Loading the dedicated Muse session container for “${esc(acc.alias)}”…</p>
       </div>
     </main>
   `;
@@ -1078,9 +1167,9 @@ function renderGroupStage(): string {
       <main class="stage dotted">
         <div class="stage-empty-simple">
           <div style="width:54px;height:54px;border-radius:16px;background:var(--primary-soft);color:var(--primary);display:flex;align-items:center;justify-content:center">${ICO.groups}</div>
-          <h2 style="font-size:19px;font-weight:750;color:var(--text-main)">创建一个 Muse 多号协作群聊</h2>
-          <p style="max-width:440px;line-height:1.6">将多个独立隔离的 Muse 账号与 OpenAI 兼容 API / 本地 CLI Agent 拉入群聊，支持并行讨论、评审流水线、A2A 接力与按额度自动选号。</p>
-          <button class="btn primary" id="btn-empty-group">${ICO.plus} 创建群聊</button>
+          <h2 style="font-size:19px;font-weight:750;color:var(--text-main)">Create a multi-account Muse group chat</h2>
+          <p style="max-width:440px;line-height:1.6">Bring multiple isolated Muse accounts and OpenAI-compatible API / local CLI agents into a group chat, with parallel discussion, review pipelines, A2A handoffs, and automatic account selection by quota.</p>
+          <button class="btn primary" id="btn-empty-group">${ICO.plus} Create group chat</button>
         </div>
       </main>
     `;
@@ -1092,38 +1181,38 @@ function renderGroupStage(): string {
 
   const messagesHtml =
     g.messages.length === 0
-      ? `<div class="stage-empty-simple"><p>在下方输入问题，可点名特定成员、使用「@Muse 自动选号」按剩余额度智能路由，或直接发给全体成员。</p></div>`
+      ? `<div class="stage-empty-simple"><p>Ask a question below. Mention a specific member, use “@Muse auto-select” to route by remaining quota, or send to all members.</p></div>`
       : g.messages
           .map((msg) => {
             const statusText =
               msg.status === "queued"
-                ? "排队中…"
+                ? "Queued…"
                 : msg.status === "sending"
-                  ? "发送中…"
+                  ? "Sending…"
                   : msg.status === "streaming"
-                    ? "生成中…"
+                    ? "Generating…"
                     : msg.status === "needs_auth"
-                      ? "待授权"
+                      ? "Awaiting authorization"
                       : msg.status === "error"
-                        ? "失败"
+                        ? "Failed"
                         : "";
             return `
               <div class="msg-card ${msg.role}">
                 <div class="msg-head">
                   <span>${esc(msg.senderName)}</span>
                   ${msg.stageLabel ? `<span class="badge">${esc(msg.stageLabel)}</span>` : ""}
-                  ${msg.autoRoutedChannel ? `<span class="badge ok">自动选号:${esc(msg.autoRoutedChannel)}</span>` : ""}
+                  ${msg.autoRoutedChannel ? `<span class="badge ok">Auto-selected:${esc(msg.autoRoutedChannel)}</span>` : ""}
                   ${statusText ? `<span class="badge ${msg.status === "error" || msg.status === "needs_auth" ? "danger" : "warn"}">${statusText}</span>` : ""}
                 </div>
-                <div class="msg-body">${esc(msg.content || (msg.status === "streaming" ? "正在等待回复…" : ""))}</div>
+                <div class="msg-body">${esc(msg.content || (msg.status === "streaming" ? "Waiting for a reply…" : ""))}</div>
                 ${msg.error ? `<div class="msg-err">${esc(msg.error)}</div>` : ""}
                 ${
                   msg.role === "assistant"
                     ? `<div class="msg-foot">
-                        ${msg.content ? `<button class="btn xs ghost" data-pin-msg="${esc(msg.id)}">${ICO.pin} 沉淀上下文</button>` : ""}
+                        ${msg.content ? `<button class="btn xs ghost" data-pin-msg="${esc(msg.id)}">${ICO.pin} Save context</button>` : ""}
                         ${
                           msg.status === "error" || msg.status === "needs_auth"
-                            ? `<button class="btn xs" data-retry-msg="${esc(msg.id)}">${ICO.refresh} 重试</button>`
+                            ? `<button class="btn xs" data-retry-msg="${esc(msg.id)}">${ICO.refresh} Retry</button>`
                             : ""
                         }
                       </div>`
@@ -1139,28 +1228,28 @@ function renderGroupStage(): string {
       <div class="group-wrap">
         <div class="subbar">
           <span class="subbar-title">${esc(g.name)}</span>
-          <span class="badge muted">${g.members.length} 成员</span>
+          <span class="badge muted">${g.members.length} members</span>
           <div class="spacer"></div>
-          <button class="btn sm" id="btn-group-knowledge">${ICO.book} 知识与技能 (${g.sharedSkills.filter((s) => s.enabled).length})</button>
-          <button class="btn sm" id="btn-group-pin-round">${ICO.pin} 沉淀本轮</button>
-          <button class="btn sm" id="btn-group-new-topic">${ICO.sparkles} 新话题</button>
+          <button class="btn sm" id="btn-group-knowledge">${ICO.book} Knowledge & skills (${g.sharedSkills.filter((s) => s.enabled).length})</button>
+          <button class="btn sm" id="btn-group-pin-round">${ICO.pin} Save this round</button>
+          <button class="btn sm" id="btn-group-new-topic">${ICO.sparkles} New topic</button>
         </div>
 
         <div class="workflow-bar">
-          <span style="color:var(--text-sub);font-weight:550">协作模式</span>
+          <span style="color:var(--text-sub);font-weight:550">Collaboration mode</span>
           <div class="seg-group">
-            <button class="seg-btn ${g.workflowMode === "parallel" ? "active" : ""}" data-wf-mode="parallel">并行</button>
-            <button class="seg-btn ${g.workflowMode === "review" ? "active" : ""}" data-wf-mode="review">评审流</button>
-            <button class="seg-btn ${g.workflowMode === "a2a_relay" ? "active" : ""}" data-wf-mode="a2a_relay">A2A接力</button>
+            <button class="seg-btn ${g.workflowMode === "parallel" ? "active" : ""}" data-wf-mode="parallel">Parallel</button>
+            <button class="seg-btn ${g.workflowMode === "review" ? "active" : ""}" data-wf-mode="review">Review flow</button>
+            <button class="seg-btn ${g.workflowMode === "a2a_relay" ? "active" : ""}" data-wf-mode="a2a_relay">A2A handoff</button>
           </div>
           ${
             g.workflowMode === "a2a_relay"
-              ? `<span style="color:var(--text-sub)">接力上限</span>
+              ? `<span style="color:var(--text-sub)">Handoff limit</span>
                  <div class="seg-group">
                    ${[1, 2, 3]
                      .map(
                        (h) =>
-                         `<button class="seg-btn ${g.maxRelayHops === h ? "active" : ""}" data-wf-hops="${h}">${h}跳</button>`
+                         `<button class="seg-btn ${g.maxRelayHops === h ? "active" : ""}" data-wf-hops="${h}">${h} hops</button>`
                      )
                      .join("")}
                  </div>`
@@ -1169,10 +1258,10 @@ function renderGroupStage(): string {
           <span class="hint-text">
             ${
               g.workflowMode === "review"
-                ? "第1位出初稿 → 中间成员交叉评审 → 末位综合定稿"
+                ? "First member drafts → middle members cross-review → last member finalises"
                 : g.workflowMode === "a2a_relay"
-                  ? "成员可在回复中 @其他成员 自动接力"
-                  : "所有目标成员并行响应"
+                  ? "Members can @ another member in a reply to hand off automatically"
+                  : "All target members respond in parallel"
             }
           </span>
         </div>
@@ -1181,10 +1270,10 @@ function renderGroupStage(): string {
 
         <div class="chat-composer">
           <div class="chip-row">
-            <button class="chip ${isAllSelected ? "active" : ""}" id="chip-target-all">@全体成员</button>
+            <button class="chip ${isAllSelected ? "active" : ""}" id="chip-target-all">@All members</button>
             ${
               hasMuseMember
-                ? `<button class="chip ${selectedAutoChannels.includes("muse") ? "active" : ""}" data-auto-channel="muse">${ICO.zap} @Muse 自动选号</button>`
+                ? `<button class="chip ${selectedAutoChannels.includes("muse") ? "active" : ""}" data-auto-channel="muse">${ICO.zap} @Muse auto-select</button>`
                 : ""
             }
             ${membersList
@@ -1195,8 +1284,8 @@ function renderGroupStage(): string {
               .join("")}
           </div>
           <div class="composer-box">
-            <textarea id="group-input" rows="2" placeholder="输入群聊问题（⌘/Ctrl + Enter 发送，支持 @成员名 或 @Muse）…">${esc(groupDraftInput)}</textarea>
-            <button class="btn primary" id="btn-group-send" style="height:36px;padding:0 16px">${ICO.send} 发送</button>
+            <textarea id="group-input" rows="2" placeholder="Ask a group chat question (⌘/Ctrl + Enter to send, supports @member or @Muse)…">${esc(groupDraftInput)}</textarea>
+            <button class="btn primary" id="btn-group-send" style="height:36px;padding:0 16px">${ICO.send} Send</button>
           </div>
         </div>
       </div>
@@ -1237,24 +1326,24 @@ function renderSkillsPluginsStage(): string {
                   <span>${esc(sk.name)}</span>
                   <span class="badge">/${esc(sk.slug)}</span>
                   <span class="badge muted">${esc(sk.category)}</span>
-                  ${sk.pluginId ? `<span class="badge ok">插件附带</span>` : ""}
+                  ${sk.pluginId ? `<span class="badge ok">Included with plugin</span>` : ""}
                 </div>
-                <div class="panel-card-desc">${esc(sk.description || "无说明")}</div>
+                <div class="panel-card-desc">${esc(sk.description || "No description")}</div>
               </div>
               <input type="checkbox" class="switch" data-toggle-skill="${esc(sk.id)}" ${sk.enabled ? "checked" : ""} />
             </div>
             <div class="skill-preview">${esc(sk.content)}</div>
             <div class="card-actions">
-              <button class="btn xs primary" data-inject-skill="${esc(sk.id)}" title="填入当前 Muse 对话框">${ICO.send} 发给 Muse</button>
+              <button class="btn xs primary" data-inject-skill="${esc(sk.id)}" title="Insert into the current Muse chat box">${ICO.send} Send to Muse</button>
               ${
                 snapshot!.groupChats.length > 0
-                  ? `<button class="btn xs" data-attach-skill-group="${esc(sk.id)}">${ICO.plus} 挂到群聊</button>`
+                  ? `<button class="btn xs" data-attach-skill-group="${esc(sk.id)}">${ICO.plus} Add to group chat</button>`
                   : ""
               }
               <div class="spacer"></div>
-              <button class="icon-op" data-export-skill="${esc(sk.id)}" title="导出 SKILL.md">${ICO.download}</button>
-              <button class="icon-op" data-edit-skill="${esc(sk.id)}" title="编辑">${ICO.edit}</button>
-              <button class="icon-op danger" data-delete-skill="${esc(sk.id)}" title="删除">${ICO.trash}</button>
+              <button class="icon-op" data-export-skill="${esc(sk.id)}" title="Export SKILL.md">${ICO.download}</button>
+              <button class="icon-op" data-edit-skill="${esc(sk.id)}" title="Edit">${ICO.edit}</button>
+              <button class="icon-op danger" data-delete-skill="${esc(sk.id)}" title="Delete">${ICO.trash}</button>
             </div>
           </div>
         `
@@ -1264,9 +1353,9 @@ function renderSkillsPluginsStage(): string {
     return `
       <main class="stage">
         <div class="subbar">
-          <span class="subbar-title">${ICO.book} Skill 技能库（兼容 SKILL.md）</span>
+          <span class="subbar-title">${ICO.book} Skill library (SKILL.md compatible)</span>
           <div class="spacer"></div>
-          <input class="input" id="skill-search-input" style="width:220px;padding:5px 10px;font-size:12px" placeholder="搜索技能名 / slug / 分类…" value="${esc(skillSearch)}" />
+          <input class="input" id="skill-search-input" style="width:220px;padding:5px 10px;font-size:12px" placeholder="Search by skill name / slug / category…" value="${esc(skillSearch)}" />
           ${
             snapshot.groupChats.length > 0
               ? `<select class="select" id="attach-target-group" style="width:155px;padding:5px 9px;font-size:12px">${groupOpts}</select>`
@@ -1276,13 +1365,13 @@ function renderSkillsPluginsStage(): string {
         <div class="stage-body">
           <div class="panel-card" style="margin-bottom:14px;padding:12px 14px">
             <div class="field-row" style="flex-wrap:wrap">
-              <span style="font-weight:600;font-size:12.5px">内置预设：</span>
+              <span style="font-weight:600;font-size:12.5px">Built-in presets:</span>
               ${presetChips}
               <div class="spacer"></div>
-              <span class="hint-text">目录：<code>${esc(snapshot.settings.skillsWatchDir || snapshot.skillsDir)}</code></span>
+              <span class="hint-text">Directory:<code>${esc(snapshot.settings.skillsWatchDir || snapshot.skillsDir)}</code></span>
             </div>
           </div>
-          <div class="section-grid">${cards || `<div class="hint-text">没有匹配的技能。</div>`}</div>
+          <div class="section-grid">${cards || `<div class="hint-text">No matching skills.</div>`}</div>
         </div>
       </main>
     `;
@@ -1291,12 +1380,12 @@ function renderSkillsPluginsStage(): string {
   const pluginCards = snapshot.plugins
     .map((pl) => {
       const featureBadges = [
-        pl.builtin ? `<span class="badge">内置</span>` : `<span class="badge ok">自定义</span>`,
+        pl.builtin ? `<span class="badge">Built-in</span>` : `<span class="badge ok">Custom</span>`,
         `<span class="badge muted">v${esc(pl.version)}</span>`,
         pl.customCss ? `<span class="badge muted">CSS</span>` : "",
         pl.slashCommands?.length ? `<span class="badge muted">${pl.slashCommands.length} Slash</span>` : "",
         pl.webhooks?.length ? `<span class="badge muted">${pl.webhooks.length} Webhook</span>` : "",
-        pl.bundledSkills?.length ? `<span class="badge muted">${pl.bundledSkills.length} 技能</span>` : "",
+        pl.bundledSkills?.length ? `<span class="badge muted">${pl.bundledSkills.length} skills</span>` : "",
       ]
         .filter(Boolean)
         .join("");
@@ -1308,7 +1397,7 @@ function renderSkillsPluginsStage(): string {
                 .map(
                   (wh) => `
                 <div class="field-row">
-                  <input class="input" data-wh-input="${esc(pl.id)}:${esc(wh.id)}" placeholder="输入参数传递给 ${esc(wh.name)}…" style="padding:5px 9px;font-size:12px" />
+                  <input class="input" data-wh-input="${esc(pl.id)}:${esc(wh.id)}" placeholder="Enter arguments to pass to ${esc(wh.name)}…" style="padding:5px 9px;font-size:12px" />
                   <button class="btn xs primary" data-run-wh="${esc(pl.id)}:${esc(wh.id)}">${ICO.play} ${esc(wh.name)}</button>
                 </div>`
                 )
@@ -1335,12 +1424,12 @@ function renderSkillsPluginsStage(): string {
               pl.id === "builtin-custom-theme-css" ||
               pl.id === "builtin-quota-keepalive" ||
               !pl.builtin
-                ? `<button class="btn xs" data-config-plugin="${esc(pl.id)}">${ICO.sliders} 配置</button>`
+                ? `<button class="btn xs" data-config-plugin="${esc(pl.id)}">${ICO.sliders} Configure</button>`
                 : ""
             }
             <div class="spacer"></div>
-            <button class="icon-op" data-export-plugin="${esc(pl.id)}" title="导出插件 JSON">${ICO.download}</button>
-            ${!pl.builtin ? `<button class="icon-op danger" data-delete-plugin="${esc(pl.id)}" title="卸载插件">${ICO.trash}</button>` : ""}
+            <button class="icon-op" data-export-plugin="${esc(pl.id)}" title="Export plugin JSON">${ICO.download}</button>
+            ${!pl.builtin ? `<button class="icon-op danger" data-delete-plugin="${esc(pl.id)}" title="Uninstall plugin">${ICO.trash}</button>` : ""}
           </div>
         </div>
       `;
@@ -1350,9 +1439,9 @@ function renderSkillsPluginsStage(): string {
   return `
     <main class="stage">
       <div class="subbar">
-        <span class="subbar-title">${ICO.puzzle} Muse 插件管理</span>
+        <span class="subbar-title">${ICO.puzzle} Muse plugin manager</span>
         <div class="spacer"></div>
-        <button class="btn sm primary" id="btn-top-install-plugin">${ICO.plus} 安装自定义插件</button>
+        <button class="btn sm primary" id="btn-top-install-plugin">${ICO.plus} Install custom plugin</button>
       </div>
       <div class="stage-body">
         <div class="section-grid">${pluginCards}</div>
@@ -1376,57 +1465,66 @@ function renderSyncStage(): string {
         <div class="centered-canvas">
           <div class="canvas-header">
             <div>
-              <h1>加密备份与云同步</h1>
-              <p>所有账号 Cookie、代理配置、群聊记录与 Skill/插件均采用本地 AES-256-GCM 端到端加密。</p>
+              <h1>Encrypted backup & cloud sync</h1>
+              <p>All account cookies, proxy settings, group chat history, and Skills/plugins are protected with local AES-256-GCM end-to-end encryption.</p>
             </div>
           </div>
           ${noticeHtml}
 
           <div class="panel-card">
-            <div class="panel-card-title">${ICO.lock} 本地加密备份文件（.musebackup）</div>
-            <div class="panel-card-desc">口令仅在本地用于 PBKDF2-SHA256 密钥派生与加解密，绝不上传。导入采用增量合并，不会覆盖本地已有数据。</div>
+            <div class="panel-card-title">${ICO.lock} Local encrypted backup file (.musebackup)</div>
+            <div class="panel-card-desc">The passphrase is only used locally for PBKDF2-SHA256 key derivation and encryption — it is never uploaded. Import merges incrementally and never overwrites existing local data.</div>
             <div class="field">
-              <label>加密 / 解密口令（至少 4 位）</label>
-              <input id="sync-passphrase" class="input" type="password" placeholder="输入自定义口令…" value="${esc(syncPassphrase)}" />
+              <label>Encryption / decryption passphrase (at least 4 characters)</label>
+              <input id="sync-passphrase" class="input" type="password" placeholder="Enter a custom passphrase…" value="${esc(syncPassphrase)}" />
             </div>
             <div class="field-row">
-              <button class="btn primary" id="btn-export-backup">${ICO.download} 导出加密备份</button>
-              <button class="btn" id="btn-import-backup">${ICO.upload} 导入并增量合并</button>
+              <button class="btn primary" id="btn-export-backup">${ICO.download} Export encrypted backup</button>
+              <button class="btn" id="btn-import-backup">${ICO.upload} Import & merge incrementally</button>
             </div>
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-title">${ICO.sync} WebDAV 端到端加密云同步</div>
-            <div class="panel-card-desc">兼容坚果云、Nextcloud、AList / OpenList、NAS 等标准 WebDAV 服务（公网强制 HTTPS，局域网支持 HTTP）。</div>
+            <div class="panel-card-title">${ICO.cookie} Plain cookies backup (JSON)</div>
+            <div class="panel-card-desc">Export every account's name and cookies to a single plain JSON file, or restore accounts from such a file. Unlike the encrypted backup above, this file is not protected by a passphrase — treat it like a password and do not share it.</div>
+            <div class="field-row">
+              <button class="btn primary" id="btn-export-all-cookies">${ICO.download} Export all cookies</button>
+              <button class="btn" id="btn-import-plain-backup">${ICO.upload} Import backup</button>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-card-title">${ICO.sync} WebDAV end-to-end encrypted cloud sync</div>
+            <div class="panel-card-desc">Compatible with standard WebDAV services such as Nutstore, Nextcloud, AList / OpenList, and NAS (HTTPS required on public networks, HTTP allowed on LAN).</div>
             <div class="field">
-              <label>WebDAV 目录地址</label>
-              <input id="wd-url" class="input" placeholder="例如 https://dav.jianguoyun.com/dav/muse-switcher/" value="${esc(wd.url)}" />
+              <label>WebDAV directory URL</label>
+              <input id="wd-url" class="input" placeholder="e.g. https://dav.jianguoyun.com/dav/muse-switcher/" value="${esc(wd.url)}" />
             </div>
             <div class="field-row">
               <div class="field" style="flex:1">
-                <label>用户名</label>
+                <label>Username</label>
                 <input id="wd-user" class="input" value="${esc(wd.username)}" />
               </div>
               <div class="field" style="flex:1">
-                <label>应用密码</label>
+                <label>App password</label>
                 <input id="wd-pass" class="input" type="password" value="${esc(wd.password)}" />
               </div>
               <div class="field" style="flex:1">
-                <label>同步文件名</label>
+                <label>Sync file name</label>
                 <input id="wd-file" class="input" value="${esc(wd.filename)}" />
               </div>
             </div>
             <div class="field-row">
-              <button class="btn" id="btn-wd-test">测试连接</button>
-              <button class="btn primary" id="btn-wd-push">${ICO.upload} 加密上传</button>
-              <button class="btn" id="btn-wd-pull">${ICO.download} 拉取合并</button>
+              <button class="btn" id="btn-wd-test">Test connection</button>
+              <button class="btn primary" id="btn-wd-push">${ICO.upload} Encrypt & upload</button>
+              <button class="btn" id="btn-wd-pull">${ICO.download} Pull & merge</button>
             </div>
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-title">${ICO.puzzle} 从旧版 Chrome 扩展迁移</div>
-            <div class="panel-card-desc">选择旧版扩展导出的 <code>muse-accounts-YYYY-MM-DD.json</code>，一键迁移全部账号与登录态到独立桌面容器。</div>
-            <div><button class="btn" id="btn-import-legacy-chrome">${ICO.upload} 导入旧版扩展 JSON</button></div>
+            <div class="panel-card-title">${ICO.puzzle} Migrate from the legacy Chrome extension</div>
+            <div class="panel-card-desc">Select a <code>muse-accounts-YYYY-MM-DD.json</code> file exported by the legacy extension to migrate all accounts and sign-in state into isolated desktop containers in one click.</div>
+            <div><button class="btn" id="btn-import-legacy-chrome">${ICO.upload} Import legacy extension JSON</button></div>
           </div>
         </div>
       </div>
@@ -1454,8 +1552,8 @@ function renderSettingsStage(): string {
         <div class="centered-canvas">
           <div class="canvas-header">
             <div>
-              <h1>偏好设置与更新</h1>
-              <p>Muse Switcher v${esc(snapshot.appVersion)} · 原生 macOS AppKit + WKWebView</p>
+              <h1>Preferences & updates</h1>
+              <p>Muse Switcher v${esc(snapshot.appVersion)} · Native macOS AppKit + WKWebView</p>
             </div>
           </div>
           ${noticeHtml}
@@ -1464,23 +1562,23 @@ function renderSettingsStage(): string {
             <div class="panel-card-head">
               <div>
                 <div class="panel-card-title">
-                  ${ICO.sparkles} 软件更新与自动升级
-                  <span class="badge muted">当前 v${esc(snapshot.appVersion)}</span>
+                  ${ICO.sparkles} Software updates & auto-upgrade
+                  <span class="badge muted">Current v${esc(snapshot.appVersion)}</span>
                   ${
                     upd?.hasUpdate && upd.latestVersion
-                      ? `<span class="badge">新版本 v${esc(upd.latestVersion)}</span>`
+                      ? `<span class="badge">New version v${esc(upd.latestVersion)}</span>`
                       : upd?.status === "up_to_date"
-                        ? `<span class="badge ok">已是最新</span>`
+                        ? `<span class="badge ok">Up to date</span>`
                         : ""
                   }
                 </div>
-                <div class="panel-card-desc">${esc(upd?.message || "从 GitHub Releases 检查新版本，并支持一键下载、自动替换与重启。")}</div>
+                <div class="panel-card-desc">${esc(upd?.message || "Check GitHub Releases for new versions, with one-click download, automatic replacement, and restart.")}</div>
               </div>
               <div class="field-row">
-                <button class="btn sm" id="btn-check-updates" ${isChecking || isUpdating ? "disabled" : ""}>${ICO.refresh} ${isChecking ? "检查中…" : "检查更新"}</button>
+                <button class="btn sm" id="btn-check-updates" ${isChecking || isUpdating ? "disabled" : ""}>${ICO.refresh} ${isChecking ? "Checking…" : "Check for updates"}</button>
                 ${
                   upd?.hasUpdate
-                    ? `<button class="btn sm primary" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>${ICO.download} ${isUpdating ? `更新中 ${pct}%` : "立即自动更新"}</button>`
+                    ? `<button class="btn sm primary" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>${ICO.download} ${isUpdating ? `Updating ${pct}%` : "Update automatically now"}</button>`
                     : ""
                 }
               </div>
@@ -1488,40 +1586,40 @@ function renderSettingsStage(): string {
             ${
               isUpdating
                 ? `<div class="update-banner">
-                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd?.message || "正在更新…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
+                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd?.message || "Updating…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
                     <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
                   </div>`
                 : ""
             }
             <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px">
               <div>
-                <strong>启动时自动检查更新</strong>
-                <small>后台静默检测 GitHub Releases 新版本，有更新时在顶部栏轻提示。</small>
+                <strong>Check for updates on launch</strong>
+                <small>Silently checks GitHub Releases in the background and shows a subtle notice in the top bar when an update is available.</small>
               </div>
               <input type="checkbox" class="switch" id="set-auto-updates" ${st.autoCheckUpdates !== false ? "checked" : ""} />
             </div>
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-title">常规与保活</div>
+            <div class="panel-card-title">General & keep-alive</div>
             <div class="toggle-row">
               <div>
-                <strong>工具权限自动审批（Muse 前台与后台保活账号）</strong>
-                <small>自动点击单次授权按钮（「允许一次」「允许」等），严格拦截删除、退出、支付、改密等高危操作。</small>
+                <strong>Automatic tool-permission approval (foreground and background keep-alive Muse accounts)</strong>
+                <small>Automatically clicks one-time authorization buttons (“Allow once”, “Allow”, etc.) while strictly blocking high-risk actions such as deleting, signing out, paying, or changing passwords.</small>
               </div>
               <input type="checkbox" class="switch" id="set-auto-approve" ${st.autoApprove ? "checked" : ""} />
             </div>
             <div class="toggle-row">
               <div>
-                <strong>同网络最大预热账号数</strong>
-                <small>未单独配置代理的账号共用同一网络出口；默认最多预热 2 个最近使用的账号，兼顾秒切与账号安全。配置了独立代理的账号不受此上限限制。</small>
+                <strong>Max prewarmed accounts on the same network</strong>
+                <small>Accounts without a dedicated proxy share the same network exit. By default, at most 2 recently used accounts are prewarmed, balancing instant switching and account safety. Accounts with a dedicated proxy are not subject to this limit.</small>
               </div>
               <select id="set-same-proxy-limit" class="select" style="width:168px">
                 ${[
-                  { v: 1, label: "仅当前 1 个（最稳妥）" },
-                  { v: 2, label: "最多 2 个（推荐）" },
-                  { v: 3, label: "最多 3 个（更流畅）" },
-                  { v: 8, label: "最多 8 个（全预热）" },
+                  { v: 1, label: "Only the current 1 (safest)" },
+                  { v: 2, label: "At most 2 (recommended)" },
+                  { v: 3, label: "At most 3 (smoother)" },
+                  { v: 8, label: "At most 8 (prewarm all)" },
                 ]
                   .map((opt) => {
                     const cur = st.isolateSameProxyKeepAlive ? 1 : (st.sameProxyWarmLimit ?? 2);
@@ -1533,78 +1631,78 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
-                <strong>后台账号静默休眠（降低同 IP 风控）</strong>
-                <small>切走后自动暂停隐藏账号的后台长连接与心跳请求，减少同网络下的并发活动并节省内存与电量；切回时自动无感恢复。</small>
+                <strong>Silently hibernate background accounts (reduces same-IP risk controls)</strong>
+                <small>After switching away, automatically pauses hidden accounts' background connections and heartbeat requests to reduce concurrent activity on the same network and save memory and battery; resumes seamlessly when you switch back.</small>
               </div>
               <input type="checkbox" class="switch" id="set-pause-bg-conns" ${st.pauseBackgroundConnections !== false ? "checked" : ""} />
             </div>
             <div class="toggle-row">
               <div>
-                <strong>后台任务完成与授权提醒（macOS 系统通知）</strong>
-                <small>当后台或最小化的 Muse 账号完成回复，或等待授权确认时，发送系统通知，点击直达对应账号。</small>
+                <strong>Background task & authorization alerts (macOS notifications)</strong>
+                <small>Sends a system notification when a background or minimized Muse account finishes replying or is awaiting authorization — click to jump straight to that account.</small>
               </div>
               <input type="checkbox" class="switch" id="set-desktop-notify" ${st.desktopNotifications !== false ? "checked" : ""} />
             </div>
             <div class="toggle-row">
               <div>
-                <strong>关闭窗口时最小化到系统托盘</strong>
-                <small>保留菜单栏快捷入口与后台保活状态。</small>
+                <strong>Minimize to the system tray when the window closes</strong>
+                <small>Keeps the menu-bar shortcut and background keep-alive state.</small>
               </div>
               <input type="checkbox" class="switch" id="set-tray" ${st.minimizeToTray ? "checked" : ""} />
             </div>
             <div class="toggle-row">
               <div>
-                <strong>后台静默保活 / 额度巡检间隔</strong>
-                <small>设为 0 表示仅手动刷新。</small>
+                <strong>Background silent keep-alive / quota check interval</strong>
+                <small>Set to 0 for manual refresh only.</small>
               </div>
               <select id="set-sync-interval" class="select" style="width:140px">
                 ${[0, 5, 15, 30, 60]
                   .map(
                     (m) =>
-                      `<option value="${m}" ${st.silentSyncIntervalMins === m ? "selected" : ""}>${m === 0 ? "仅手动 (0)" : `每 ${m} 分钟`}</option>`
+                      `<option value="${m}" ${st.silentSyncIntervalMins === m ? "selected" : ""}>${m === 0 ? "Manual only (0)" : `Every ${m} minutes`}</option>`
                   )
                   .join("")}
               </select>
             </div>
             <div class="toggle-row">
               <div>
-                <strong>界面主题</strong>
-                <small>跟随 macOS 系统外观或手动固定浅色 / 深色主题。</small>
+                <strong>Interface theme</strong>
+                <small>Follow the macOS system appearance, or fix a light / dark theme manually.</small>
               </div>
               <select id="set-theme" class="select" style="width:140px">
-                <option value="system" ${st.theme === "system" ? "selected" : ""}>跟随系统</option>
-                <option value="light" ${st.theme === "light" ? "selected" : ""}>浅色模式</option>
-                <option value="dark" ${st.theme === "dark" ? "selected" : ""}>深色模式</option>
+                <option value="system" ${st.theme === "system" ? "selected" : ""}>Follow system</option>
+                <option value="light" ${st.theme === "light" ? "selected" : ""}>Light mode</option>
+                <option value="dark" ${st.theme === "dark" ? "selected" : ""}>Dark mode</option>
               </select>
             </div>
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-title">Muse 站点选择器适配器覆盖（高级）</div>
-            <div class="panel-card-desc">当 muse.ai 前端 DOM 更新导致群聊无法定位输入框或回复区域时，可在此覆盖选择器配置（JSON 数组）。</div>
-            <textarea id="site-adapters-json" class="textarea mono" rows="8" placeholder="留空表示使用内置 Muse 适配规则…">${esc(snapshot.siteAdapters.overrideJson || JSON.stringify(snapshot.siteAdapters.adapters[0], null, 2))}</textarea>
+            <div class="panel-card-title">Muse site selector adapter overrides (Advanced)</div>
+            <div class="panel-card-desc">If a muse.ai front-end DOM update stops group chat from finding the input box or reply area, override the selector configuration here (JSON array).</div>
+            <textarea id="site-adapters-json" class="textarea mono" rows="8" placeholder="Leave blank to use the built-in Muse adapter rules…">${esc(snapshot.siteAdapters.overrideJson || JSON.stringify(snapshot.siteAdapters.adapters[0], null, 2))}</textarea>
             <div class="field-row">
-              <button class="btn primary" id="btn-save-adapters">保存适配覆盖</button>
-              <button class="btn" id="btn-reset-adapters">恢复默认</button>
+              <button class="btn primary" id="btn-save-adapters">Save adapter overrides</button>
+              <button class="btn" id="btn-reset-adapters">Restore defaults</button>
             </div>
           </div>
 
           <div class="panel-card">
             <div class="panel-card-head">
               <div>
-                <div class="panel-card-title">${ICO.github} 开源仓库与反馈</div>
-                <div class="panel-card-desc">喜欢欢迎点个 Star 支持，有新需求或问题欢迎提交 Issue。</div>
+                <div class="panel-card-title">${ICO.github} Open-source repo & feedback</div>
+                <div class="panel-card-desc">If you like it, please Star the repo. For feature requests or issues, file an Issue.</div>
               </div>
               <div class="field-row">
                 <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.github} Star</button>
-                <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} 提 Issue</button>
+                <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} File an issue</button>
               </div>
             </div>
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-title">本地数据目录</div>
-            <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
+            <div class="panel-card-title">Local data directory</div>
+            <div class="hint-text">Data directory:<code>${esc(snapshot.userDataDir)}</code><br/>Skills directory:<code>${esc(snapshot.skillsDir)}</code></div>
           </div>
         </div>
       </div>
@@ -1638,37 +1736,37 @@ function renderModal(): string {
     const remotePairUrl = st?.remotePairUrl || "";
 
     const statusBadge = !cfg.enabled
-      ? `<span class="relay-status-pill">未开启</span>`
+      ? `<span class="relay-status-pill">Not enabled</span>`
       : rm.tab === "remote"
         ? st?.remoteConnected
-          ? `<span class="relay-status-pill ok">● 公网加密中继已连接${st.connectedPeers > 0 ? ` · ${st.connectedPeers} 台手机在线` : ""}</span>`
-          : `<span class="relay-status-pill">${cfg.relayUrl ? "正在连接公网中继…" : "未填写中继地址"}</span>`
+          ? `<span class="relay-status-pill ok">● Public encrypted relay connected${st.connectedPeers > 0 ? ` · ${st.connectedPeers} phones online` : ""}</span>`
+          : `<span class="relay-status-pill">${cfg.relayUrl ? "Connecting to the public relay…" : "No relay address entered"}</span>`
         : st?.running
-          ? `<span class="relay-status-pill ok">● 局域网服务运行中 (端口 ${st.port})</span>`
-          : `<span class="relay-status-pill">正在启动局域网服务…</span>`;
+          ? `<span class="relay-status-pill ok">● LAN service running (port ${st.port})</span>`
+          : `<span class="relay-status-pill">Starting LAN service…</span>`;
 
     return `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="${modalBoxCls}" style="max-width:560px">
           <div class="modal-head">
-            <span>${ICO.phone} 手机互联 · Muse Relay</span>
+            <span>${ICO.phone} Phone Link · Muse Relay</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body" style="gap:14px">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
               <div>
-                <div style="font-weight:650;font-size:14px">启用手机端远程连接</div>
-                <div class="hint-text">电脑保持开机时，手机浏览器扫码即可像 App 一样控制所有 Muse 账号与群聊</div>
+                <div style="font-weight:650;font-size:14px">Enable remote connection from your phone</div>
+                <div class="hint-text">While the computer stays on, scan the QR code with your phone browser to control all Muse accounts and group chats like an app</div>
               </div>
               <button class="btn sm ${cfg.enabled ? "primary" : ""}" id="btn-relay-toggle">
-                ${cfg.enabled ? "已开启 · 点击关闭" : "立即开启"}
+                ${cfg.enabled ? "Enabled · Click to disable" : "Enable now"}
               </button>
             </div>
 
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <div class="seg-group">
-                <button class="seg-btn ${rm.tab === "lan" ? "active" : ""}" id="btn-relay-tab-lan">局域网 / Tailscale 直连</button>
-                <button class="seg-btn ${rm.tab === "remote" ? "active" : ""}" id="btn-relay-tab-remote">公网加密中继 (4G/5G)</button>
+                <button class="seg-btn ${rm.tab === "lan" ? "active" : ""}" id="btn-relay-tab-lan">LAN / Tailscale direct</button>
+                <button class="seg-btn ${rm.tab === "remote" ? "active" : ""}" id="btn-relay-tab-remote">Public encrypted relay (4G/5G)</button>
               </div>
               ${statusBadge}
             </div>
@@ -1684,7 +1782,7 @@ function renderModal(): string {
                 <div class="relay-qr-wrap">
                   <div class="relay-qr-box">${makeQrSvg(activeLanPairUrl)}</div>
                   <div class="relay-qr-info">
-                    <div style="font-weight:650;font-size:13.5px">手机相机扫码即用（可添加到主屏幕）</div>
+                    <div style="font-weight:650;font-size:13.5px">Scan with your phone camera to use (can be added to the Home Screen)</div>
                     ${
                       lanUrls.length > 1
                         ? `<div class="field" style="margin:0">
@@ -1701,32 +1799,32 @@ function renderModal(): string {
                     }
                     <div class="relay-url-box">${esc(activeLanPairUrl)}</div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap">
-                      <button class="btn sm primary" id="btn-copy-lan-pair">复制配对链接</button>
-                      <button class="btn sm" id="btn-open-lan-preview">本机浏览器预览</button>
+                      <button class="btn sm primary" id="btn-copy-lan-pair">Copy pairing link</button>
+                      <button class="btn sm" id="btn-open-lan-preview">Preview in this computer's browser</button>
                     </div>
                   </div>
                 </div>
               `
-                  : `<div class="hint-text" style="padding:18px;text-align:center;background:var(--panel-subtle);border-radius:12px">点击上方「立即开启」后，将自动生成局域网 / Tailscale 扫码配对二维码。</div>`
+                  : `<div class="hint-text" style="padding:18px;text-align:center;background:var(--panel-subtle);border-radius:12px">After clicking “Enable now” above, a LAN / Tailscale QR pairing code will be generated automatically.</div>`
               }
               <div class="field" style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:0">
-                <label style="margin:0;white-space:nowrap">监听端口</label>
+                <label style="margin:0;white-space:nowrap">Listen port</label>
                 <input id="m-relay-port" class="input" type="number" min="1024" max="65535" value="${esc(rm.portInput)}" style="width:110px" />
-                <button class="btn sm" id="btn-save-relay-port">应用端口</button>
-                <span class="hint-text">手机需与电脑在同一 Wi-Fi 或 Tailscale 虚拟局域网</span>
+                <button class="btn sm" id="btn-save-relay-port">Apply port</button>
+                <span class="hint-text">Your phone must be on the same Wi-Fi or Tailscale virtual LAN as your computer</span>
               </div>
             `
                 : `
               <div class="field" style="margin:0">
-                <label>Cloudflare Worker 中继地址（AES-256-GCM 端到端加密，服务器看不到明文）</label>
+                <label>Cloudflare Worker relay address (AES-256-GCM end-to-end encryption — the server cannot see plaintext)</label>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="例如：wss://muse-switcher-relay.your-name.workers.dev" style="flex:1;min-width:220px" />
-                  <button class="btn sm" id="btn-test-relay-url" ${rm.testing ? "disabled" : ""}>${rm.testing ? "检测中…" : "测试中继"}</button>
-                  <button class="btn sm primary" id="btn-save-relay-url" ${rm.testing ? "disabled" : ""}>保存并连接</button>
+                  <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="e.g. wss://muse-switcher-relay.your-name.workers.dev" style="flex:1;min-width:220px" />
+                  <button class="btn sm" id="btn-test-relay-url" ${rm.testing ? "disabled" : ""}>${rm.testing ? "Checking…" : "Test relay"}</button>
+                  <button class="btn sm primary" id="btn-save-relay-url" ${rm.testing ? "disabled" : ""}>Save & connect</button>
                 </div>
                 <div class="hint-text">
-                  免费自建（每天 10 万次免费请求，支持直接粘贴 https:// 或 wss://）：
-                  <a href="#" data-open-url="https://github.com/lucaisgrowing/muse-switcher/tree/main/relay-worker">查看 1 分钟部署说明</a>
+                  Free self-hosted (100,000 free requests per day — paste https:// or wss:// directly):
+                  <a href="#" data-open-url="https://github.com/lucaisgrowing/muse-switcher/tree/main/relay-worker">See the 1-minute deploy guide</a>
                 </div>
               </div>
 
@@ -1755,16 +1853,16 @@ function renderModal(): string {
 
               <div class="relay-trouble-box">
                 <button class="relay-trouble-toggle" id="btn-toggle-troubleshoot" type="button">
-                  <span>🔧 部署报错 / 不确定好没好？粘贴终端输出一键排障</span>
+                  <span>🔧 Deploy error / not sure it worked? Paste terminal output for one-click troubleshooting</span>
                   <span>${rm.troubleshootOpen ? "▴" : "▾"}</span>
                 </button>
                 ${
                   rm.troubleshootOpen
                     ? `<div class="relay-trouble-body">
-                        <textarea id="m-relay-troubleshoot" class="input textarea mono" rows="3" placeholder="把终端的报错信息（如 ✘ [ERROR] ...）或部署后打印的网址整段粘贴到这里…">${esc(rm.troubleshootInput || "")}</textarea>
+                        <textarea id="m-relay-troubleshoot" class="input textarea mono" rows="3" placeholder="Paste the full terminal error (e.g. ✘ [ERROR] ...) or the URL printed after deploy here…">${esc(rm.troubleshootInput || "")}</textarea>
                         <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
-                          <span class="hint-text">自动识别常见部署报错，或自动提取网址并实测连通性</span>
-                          <button class="btn sm primary" id="btn-run-troubleshoot" ${rm.testing ? "disabled" : ""}>立即诊断</button>
+                          <span class="hint-text">Automatically identifies common deploy errors, or extracts the URL and tests connectivity</span>
+                          <button class="btn sm primary" id="btn-run-troubleshoot" ${rm.testing ? "disabled" : ""}>Diagnose now</button>
                         </div>
                         ${
                           rm.troubleshootOutcome
@@ -1776,13 +1874,13 @@ function renderModal(): string {
                                       ? "⚠️"
                                       : "❌"
                                 } ${esc(rm.troubleshootOutcome.title)}</div>
-                                <div class="relay-diag-hint" style="margin-top:4px"><strong>原因：</strong>${esc(rm.troubleshootOutcome.reason)}</div>
-                                <div class="relay-diag-hint" style="margin-top:4px"><strong>解决：</strong>${esc(rm.troubleshootOutcome.solution)}</div>
+                                <div class="relay-diag-hint" style="margin-top:4px"><strong>Cause:</strong>${esc(rm.troubleshootOutcome.reason)}</div>
+                                <div class="relay-diag-hint" style="margin-top:4px"><strong>Fix:</strong>${esc(rm.troubleshootOutcome.solution)}</div>
                                 ${
                                   rm.troubleshootOutcome.fixCommand
                                     ? `<div class="relay-cmd-row">
                                         <code>${esc(rm.troubleshootOutcome.fixCommand)}</code>
-                                        <button class="btn sm" id="btn-copy-fix-cmd" data-cmd="${esc(rm.troubleshootOutcome.fixCommand)}">复制命令</button>
+                                        <button class="btn sm" id="btn-copy-fix-cmd" data-cmd="${esc(rm.troubleshootOutcome.fixCommand)}">Copy command</button>
                                       </div>`
                                     : ""
                                 }
@@ -1799,23 +1897,23 @@ function renderModal(): string {
                 <div class="relay-qr-wrap">
                   <div class="relay-qr-box">${makeQrSvg(remotePairUrl)}</div>
                   <div class="relay-qr-info">
-                    <div style="font-weight:650;font-size:13.5px">4G / 5G 外网端到端加密配对码</div>
-                    <div class="hint-text">加密密钥仅保存在二维码与本地设备中，中继服务器仅转发密文。</div>
+                    <div style="font-weight:650;font-size:13.5px">4G / 5G public end-to-end encrypted pairing code</div>
+                    <div class="hint-text">Encryption keys are stored only in the QR code and on local devices; the relay server only forwards ciphertext.</div>
                     <div class="relay-url-box">${esc(remotePairUrl)}</div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap">
-                      <button class="btn sm primary" id="btn-copy-remote-pair">复制外网配对链接</button>
+                      <button class="btn sm primary" id="btn-copy-remote-pair">Copy public pairing link</button>
                     </div>
                   </div>
                 </div>
               `
-                  : `<div class="hint-text" style="padding:16px;text-align:center;background:var(--panel-subtle);border-radius:12px">填入你的 Cloudflare Worker 中继地址并开启服务后，这里会生成外网端到端加密配对二维码。</div>`
+                  : `<div class="hint-text" style="padding:16px;text-align:center;background:var(--panel-subtle);border-radius:12px">After entering your Cloudflare Worker relay address and enabling the service, a public end-to-end encrypted pairing QR code will appear here.</div>`
               }
             `
             }
           </div>
           <div class="modal-foot" style="justify-content:space-between">
-            <button class="btn sm" id="btn-reset-relay-secrets" title="立即作废旧二维码与已配对手机">重置配对密钥</button>
-            <button class="btn primary" id="btn-cancel-modal">完成</button>
+            <button class="btn sm" id="btn-reset-relay-secrets" title="Immediately invalidate the old QR code and paired phones">Reset pairing key</button>
+            <button class="btn primary" id="btn-cancel-modal">Done</button>
           </div>
         </div>
       </div>
@@ -1827,7 +1925,7 @@ function renderModal(): string {
     const hasFinished = items.some((d) => d.status !== "downloading");
     const rowsHtml =
       items.length === 0
-        ? `<div class="hint-text" style="padding:20px 0;text-align:center">当前没有下载记录</div>`
+        ? `<div class="hint-text" style="padding:20px 0;text-align:center">No download history</div>`
         : items
             .map((d) => {
               const isDl = d.status === "downloading";
@@ -1838,12 +1936,12 @@ function renderModal(): string {
               const meta = isDl
                 ? hasTot
                   ? `${formatDownloadSize(d.receivedBytes)} / ${formatDownloadSize(d.totalBytes)} (${pct}%)`
-                  : `${formatDownloadSize(d.receivedBytes)} · 下载中…`
+                  : `${formatDownloadSize(d.receivedBytes)} · Downloading…`
                 : isDone
-                  ? `已保存 · ${formatDownloadSize(d.totalBytes || d.receivedBytes)}`
+                  ? `Saved · ${formatDownloadSize(d.totalBytes || d.receivedBytes)}`
                   : isErr
-                    ? `下载失败：${d.error || "未知错误"}`
-                    : "已取消";
+                    ? `Download failed: ${d.error || "Unknown error"}`
+                    : "Cancelled";
               return `
                 <div class="dl-modal-item" data-dl-item-id="${esc(d.id)}">
                   <div class="dl-modal-item-top">
@@ -1854,7 +1952,7 @@ function renderModal(): string {
                     <div class="dl-modal-item-ops">
                       ${
                         isDl
-                          ? `<button class="btn xs" data-cancel-download="${esc(d.id)}">取消</button>`
+                          ? `<button class="btn xs" data-cancel-download="${esc(d.id)}">Cancel</button>`
                           : isDone
                             ? `<button class="btn xs primary" data-reveal-download="${esc(d.path)}">${revealInFolderLabel()}</button>`
                             : ""
@@ -1875,16 +1973,16 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
-            <span>下载管理 · 保存至「下载」文件夹</span>
+            <span>Download manager · Saved to the “Downloads” folder</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="dl-modal-list">${rowsHtml}</div>
           </div>
           <div class="modal-foot">
-            ${hasFinished ? `<button class="btn" id="btn-clear-downloads">清空已完成</button>` : ""}
-            <button class="btn" id="btn-open-downloads-dir">打开下载文件夹</button>
-            <button class="btn primary" id="btn-cancel-modal">关闭</button>
+            ${hasFinished ? `<button class="btn" id="btn-clear-downloads">Clear finished</button>` : ""}
+            <button class="btn" id="btn-open-downloads-dir">Open downloads folder</button>
+            <button class="btn primary" id="btn-cancel-modal">Close</button>
           </div>
         </div>
       </div>
@@ -1899,31 +1997,31 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
-            <span>软件更新 · Muse Switcher</span>
+            <span>Software update · Muse Switcher</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="field-row" style="flex-wrap:wrap">
-              <span class="badge muted">当前 v${esc(snapshot.appVersion)}</span>
+              <span class="badge muted">Current v${esc(snapshot.appVersion)}</span>
               ${
                 upd?.latestVersion
-                  ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">最新 v${esc(upd.latestVersion)}</span>`
+                  ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">Latest v${esc(upd.latestVersion)}</span>`
                   : ""
               }
-              ${upd?.assetSize ? `<span class="hint-text">安装包约 ${esc(formatBytes(upd.assetSize))}</span>` : ""}
+              ${upd?.assetSize ? `<span class="hint-text">Installer is about ${esc(formatBytes(upd.assetSize))}</span>` : ""}
             </div>
             ${upd?.releaseTitle ? `<div style="font-weight:700;font-size:14px">${esc(upd.releaseTitle)}</div>` : ""}
             ${
               upd?.status === "downloading" || upd?.status === "installing"
                 ? `<div class="update-banner">
-                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd.message || "正在自动更新…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
+                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd.message || "Updating automatically…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
                     <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
                   </div>`
                 : upd?.status === "error"
                   ? `<div class="update-error-banner">
-                      <strong>⚠️ 自动更新失败（未重启）</strong>
-                      <div>${esc(upd.message || "网络连接中断，下载未完成")}</div>
-                      <div class="err-tip">点击下方「重试自动更新」将自动启用兼容通道重试；若网络仍受限，可点「前往 GitHub」手动下载安装包覆盖安装。</div>
+                      <strong>⚠️ Auto-update failed (not restarted)</strong>
+                      <div>${esc(upd.message || "Network connection interrupted, download incomplete")}</div>
+                      <div class="err-tip">Click "Retry auto-update" below to retry automatically via the compatibility channel; if the network is still limited, click "Go to GitHub" to download the installer manually and install it by overwriting.</div>
                     </div>`
                   : `<div class="hint-text">${esc(upd?.message || "")}</div>`
             }
@@ -1936,15 +2034,15 @@ function renderModal(): string {
           <div class="modal-foot">
             ${
               upd?.releaseUrl
-                ? `<button class="btn" id="btn-open-release-url">前往 GitHub</button>`
+                ? `<button class="btn" id="btn-open-release-url">Go to GitHub</button>`
                 : ""
             }
             ${
               upd?.hasUpdate && upd.downloadUrl
-                ? `<button class="btn" id="btn-dismiss-update-later" ${isBusy ? "disabled" : ""}>稍后再说</button>
-                   <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "正在更新…" : upd.status === "error" ? "重试自动更新" : "立即自动更新并重启"}</button>`
-                : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} 重新检查</button>
-                   <button class="btn primary" id="btn-cancel-modal">知道了</button>`
+                ? `<button class="btn" id="btn-dismiss-update-later" ${isBusy ? "disabled" : ""}>Later</button>
+                   <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "Updating…" : upd.status === "error" ? "Retry auto-update" : "Update automatically & restart now"}</button>`
+                : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} Check again</button>
+                   <button class="btn primary" id="btn-cancel-modal">Got it</button>`
             }
           </div>
         </div>
@@ -1957,48 +2055,48 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>${modal.editingId ? "账号设置与 Cookie 导入" : "新增 Muse 账号"}</span>
+            <span>${modal.editingId ? "Account settings & Cookie import" : "Add Muse account"}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="field">
-              <label>账号名称 / 备注名（留空则自动识别邮箱）</label>
-              <input id="m-acc-alias" class="input" placeholder="例如 Muse 主号 / work@gmail.com" value="${esc(modal.alias)}" />
+              <label>Account name / nickname (leave blank to auto-detect the email)</label>
+              <input id="m-acc-alias" class="input" placeholder="e.g. Main Muse account / work@gmail.com" value="${esc(modal.alias)}" />
             </div>
             ${modal.editingId ? `
             <div class="field">
-              <label>登录关联邮箱（修改后自动锁定，不会被 Muse 内绑定的收发信邮箱覆盖）</label>
-              <input id="m-acc-email" class="input" placeholder="留空则重新从 Meta 账户中心自动识别" value="${esc(modal.email)}" />
+              <label>Sign-in email (locks automatically after editing and will not be overwritten by the email bound inside Muse)</label>
+              <input id="m-acc-email" class="input" placeholder="Leave blank to auto-detect from Meta Account Center again" value="${esc(modal.email)}" />
             </div>` : ""}
             <div class="field">
-              <label>备注说明（选填）</label>
-              <input id="m-acc-note" class="input" placeholder="如：Plus 订阅 / 备用号" value="${esc(modal.note)}" />
+              <label>Notes (optional)</label>
+              <input id="m-acc-note" class="input" placeholder="e.g. Plus subscription / backup account" value="${esc(modal.note)}" />
             </div>
             <div class="field">
-              <label>分组标签（选填，多个标签用逗号分隔）</label>
-              <input id="m-acc-tags" class="input" placeholder="例如：主力, 调研, 免费备用" value="${esc(modal.tags)}" />
+              <label>Group tags (optional, separate multiple tags with commas)</label>
+              <input id="m-acc-tags" class="input" placeholder="e.g. primary, research, free backup" value="${esc(modal.tags)}" />
             </div>
             <div class="field">
-              <label>独立代理（选填，支持 HTTP / SOCKS5，如 http://127.0.0.1:7890）</label>
+              <label>Dedicated proxy (optional, supports HTTP / SOCKS5, e.g. http://127.0.0.1:7890)</label>
               <div class="field-row">
-                <input id="m-acc-proxy" class="input" placeholder="留空则跟随系统代理" value="${esc(modal.proxyUrl)}" />
-                <button class="btn sm" id="btn-test-proxy">测试连接</button>
+                <input id="m-acc-proxy" class="input" placeholder="Leave blank to follow the system proxy" value="${esc(modal.proxyUrl)}" />
+                <button class="btn sm" id="btn-test-proxy">Test connection</button>
               </div>
               ${modal.proxyTestMsg ? `<div class="hint-text">${esc(modal.proxyTestMsg)}</div>` : ""}
             </div>
             <div class="field">
-              <label>自定义时区（选填，如 America/Los_Angeles、Asia/Shanghai）</label>
-              <input id="m-acc-tz" class="input" placeholder="留空跟随系统时区" value="${esc(modal.timezone)}" />
+              <label>Custom time zone (optional, e.g. America/Los_Angeles, Asia/Shanghai)</label>
+              <input id="m-acc-tz" class="input" placeholder="Leave blank to follow the system time zone" value="${esc(modal.timezone)}" />
             </div>
             <div class="field">
-              <label>导入 Cookie（可选，支持 JSON 数组 / Netscape cookies.txt / HTTP Cookie 请求头）</label>
-              <textarea id="m-acc-cookie" class="textarea mono" rows="4" placeholder="粘贴 muse.ai（及可选 meta.com）Cookie，系统自动过滤其他域名…">${esc(modal.cookieText)}</textarea>
-              <div class="hint-text">提示：同时包含 .muse.ai 与 .meta.com Cookie 时，可自动识别真实邮箱。</div>
+              <label>Import cookies (optional, supports JSON array / Netscape cookies.txt / HTTP Cookie header)</label>
+              <textarea id="m-acc-cookie" class="textarea mono" rows="4" placeholder="Paste muse.ai (and optionally meta.com) cookies — other domains are filtered out automatically…">${esc(modal.cookieText)}</textarea>
+              <div class="hint-text">Tip: if both .muse.ai and .meta.com cookies are present, the real email can be identified automatically.</div>
             </div>
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-account">${modal.editingId ? "保存修改" : "创建并打开"}</button>
+            <button class="btn" id="btn-cancel-modal">Cancel</button>
+            <button class="btn primary" id="btn-submit-account">${modal.editingId ? "Save changes" : "Create & open"}</button>
           </div>
         </div>
       </div>
@@ -2011,14 +2109,14 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>管理常用 Prompt 快捷指令</span>
+            <span>Manage quick Prompt shortcuts</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="prompt-manage-list">
               ${
                 prompts.length === 0
-                  ? `<div class="hint-text">暂无常用指令，可在下方新增。</div>`
+                  ? `<div class="hint-text">No quick prompts yet — add one below.</div>`
                   : prompts
                       .map(
                         (qp) => `
@@ -2027,8 +2125,8 @@ function renderModal(): string {
                               <strong style="font-size:12.5px">${esc(qp.label)}</strong>
                               <div class="hint-text" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(qp.content)}</div>
                             </div>
-                            <button class="icon-op" data-edit-prompt="${esc(qp.id)}" title="编辑">${ICO.edit}</button>
-                            <button class="icon-op danger" data-delete-prompt="${esc(qp.id)}" title="删除">${ICO.trash}</button>
+                            <button class="icon-op" data-edit-prompt="${esc(qp.id)}" title="Edit">${ICO.edit}</button>
+                            <button class="icon-op danger" data-delete-prompt="${esc(qp.id)}" title="Delete">${ICO.trash}</button>
                           </div>
                         `
                       )
@@ -2037,17 +2135,17 @@ function renderModal(): string {
             </div>
             <div class="divider-h"></div>
             <div class="field">
-              <label>${modal.editingId ? "编辑指令名称" : "新增指令名称"}</label>
-              <input id="m-qp-label" class="input" placeholder="例如：翻译成英文 / 生成周报" value="${esc(modal.label)}" />
+              <label>${modal.editingId ? "Edit prompt name" : "New prompt name"}</label>
+              <input id="m-qp-label" class="input" placeholder="e.g. Translate to English / Generate a weekly report" value="${esc(modal.label)}" />
             </div>
             <div class="field">
-              <label>指令内容（点击胶囊填入 Muse 输入框，Shift+点击直接发送）</label>
-              <textarea id="m-qp-content" class="textarea" rows="3" placeholder="输入完整提示词…">${esc(modal.content)}</textarea>
+              <label>Prompt content (click the pill to insert into the Muse input box, Shift+Click to send directly)</label>
+              <textarea id="m-qp-content" class="textarea" rows="3" placeholder="Enter the full prompt…">${esc(modal.content)}</textarea>
             </div>
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">关闭</button>
-            <button class="btn primary" id="btn-submit-prompt">${modal.editingId ? "保存修改" : "添加指令"}</button>
+            <button class="btn" id="btn-cancel-modal">Close</button>
+            <button class="btn primary" id="btn-submit-prompt">${modal.editingId ? "Save changes" : "Add prompt"}</button>
           </div>
         </div>
       </div>
@@ -2072,20 +2170,20 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>${modal.editingId ? "编辑群聊" : "新建群聊"}</span>
+            <span>${modal.editingId ? "Edit group chat" : "New group chat"}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="field">
-              <label>群聊名称</label>
-              <input id="m-grp-name" class="input" placeholder="例如：架构评审组 / Muse 讨论群" value="${esc(modal.name)}" />
+              <label>Group chat name</label>
+              <input id="m-grp-name" class="input" placeholder="e.g. Architecture review group / Muse discussion group" value="${esc(modal.name)}" />
             </div>
             <div class="field">
-              <label>选择群成员（可多选 Muse 账号与外部 API/CLI Agent）</label>
+              <label>Select group members (multiple Muse accounts and external API/CLI agents)</label>
               <div class="member-check-list">
                 ${
                   allCandidates.length === 0
-                    ? `<div class="hint-text">暂无可选账号或外部 Agent，请先添加。</div>`
+                    ? `<div class="hint-text">No accounts or external agents available yet — add some first.</div>`
                     : allCandidates
                         .map((c) => {
                           const mid = memberId(c.key);
@@ -2104,8 +2202,8 @@ function renderModal(): string {
             </div>
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-group">保存群聊</button>
+            <button class="btn" id="btn-cancel-modal">Cancel</button>
+            <button class="btn primary" id="btn-submit-group">Save group chat</button>
           </div>
         </div>
       </div>
@@ -2115,7 +2213,7 @@ function renderModal(): string {
   if (modal.kind === "external_agents") {
     const existingHtml =
       snapshot.externalAgents.length === 0
-        ? `<div class="hint-text">尚未添加外部 API 或 CLI Agent。</div>`
+        ? `<div class="hint-text">No external API or CLI agents added yet.</div>`
         : snapshot.externalAgents
             .map(
               (e) => `
@@ -2123,7 +2221,7 @@ function renderModal(): string {
               <span class="badge">${e.kind === "openai_api" ? "API" : "CLI"}</span>
               <strong style="flex:1">${esc(e.name)}</strong>
               <span class="hint-text">${esc(e.kind === "openai_api" ? e.model : `${e.command} ${e.args.join(" ")}`)}</span>
-              <button class="icon-op danger" data-del-ext="${esc(e.id)}" title="删除">${ICO.trash}</button>
+              <button class="icon-op danger" data-del-ext="${esc(e.id)}" title="Delete">${ICO.trash}</button>
             </div>
           `
             )
@@ -2133,31 +2231,31 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>外部 API / 本地 CLI Agent 管理</span>
+            <span>External API / local CLI agent management</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div style="display:flex;flex-direction:column;gap:6px">${existingHtml}</div>
             <div class="divider-h"></div>
             <div class="field-row" style="flex-wrap:wrap">
-              <span style="font-size:12px;font-weight:600">快速填充：</span>
+              <span style="font-size:12px;font-weight:600">Quick fill:</span>
               <button class="btn xs" data-ext-preset="openai">OpenAI</button>
               <button class="btn xs" data-ext-preset="deepseek">DeepSeek</button>
-              <button class="btn xs" data-ext-preset="ollama">Ollama 本地</button>
+              <button class="btn xs" data-ext-preset="ollama">Ollama (local)</button>
               <button class="btn xs" data-ext-preset="claude">Claude CLI</button>
               <button class="btn xs" data-ext-preset="codex">Codex CLI</button>
             </div>
             <div class="field-row">
               <div class="field" style="flex:1">
-                <label>类型</label>
+                <label>Type</label>
                 <select id="m-ext-kind" class="select">
-                  <option value="openai_api" ${modal.agentKind === "openai_api" ? "selected" : ""}>OpenAI 兼容 API</option>
-                  <option value="local_cli" ${modal.agentKind === "local_cli" ? "selected" : ""}>本地 CLI 工具</option>
+                  <option value="openai_api" ${modal.agentKind === "openai_api" ? "selected" : ""}>OpenAI-compatible API</option>
+                  <option value="local_cli" ${modal.agentKind === "local_cli" ? "selected" : ""}>Local CLI tool</option>
                 </select>
               </div>
               <div class="field" style="flex:1">
-                <label>成员名称</label>
-                <input id="m-ext-name" class="input" value="${esc(modal.name)}" placeholder="如 DeepSeek / Claude-Code" />
+                <label>Member name</label>
+                <input id="m-ext-name" class="input" value="${esc(modal.name)}" placeholder="e.g. DeepSeek / Claude-Code" />
               </div>
             </div>
             ${
@@ -2181,24 +2279,24 @@ function renderModal(): string {
                 : `
               <div class="field-row">
                 <div class="field" style="flex:1">
-                  <label>CLI 命令</label>
+                  <label>CLI command</label>
                   <input id="m-ext-cmd" class="input" value="${esc(modal.command)}" placeholder="claude / codex" />
                 </div>
                 <div class="field" style="flex:1">
-                  <label>参数（空格分隔，可用 {prompt}）</label>
-                  <input id="m-ext-args" class="input" value="${esc(modal.args)}" placeholder="-p 或 exec {prompt}" />
+                  <label>Arguments (space-separated, supports {prompt})</label>
+                  <input id="m-ext-args" class="input" value="${esc(modal.args)}" placeholder="-p or exec {prompt}" />
                 </div>
               </div>
               <div class="field">
-                <label>工作目录（选填）</label>
+                <label>Working directory (optional)</label>
                 <input id="m-ext-workdir" class="input" value="${esc(modal.workdir)}" placeholder="/path/to/project" />
               </div>
             `
             }
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">关闭</button>
-            <button class="btn primary" id="btn-submit-ext">${ICO.plus} 添加成员</button>
+            <button class="btn" id="btn-cancel-modal">Close</button>
+            <button class="btn primary" id="btn-submit-ext">${ICO.plus} Add member</button>
           </div>
         </div>
       </div>
@@ -2212,14 +2310,14 @@ function renderModal(): string {
       gkModal.tab === "context"
         ? `
           <div class="field">
-            <label>共享背景上下文（自动同步给所有群成员）</label>
-            <textarea id="m-gk-ctx" class="textarea" rows="8" placeholder="输入项目背景、目标约束或已沉淀的讨论结论…">${esc(gkModal.sharedContext)}</textarea>
+            <label>Shared background context (synced automatically to all group members)</label>
+            <textarea id="m-gk-ctx" class="textarea" rows="8" placeholder="Enter project background, goals, constraints, or conclusions from past discussions…">${esc(gkModal.sharedContext)}</textarea>
           </div>
         `
         : gkModal.tab === "skills"
           ? `
             <div class="field-row" style="flex-wrap:wrap">
-              <span style="font-size:12px;font-weight:600">从全局 Skill 库一键引入：</span>
+              <span style="font-size:12px;font-weight:600">Import from the global Skill library in one click:</span>
               ${snapshot.skills
                 .map((sk) => {
                   const added = gkModal.sharedSkills.some((s) => s.name === sk.name);
@@ -2230,7 +2328,7 @@ function renderModal(): string {
             <div style="display:flex;flex-direction:column;gap:8px">
               ${
                 gkModal.sharedSkills.length === 0
-                  ? `<div class="hint-text">当前群聊暂未挂载技能，点击上方按钮从 Skill 库引入。</div>`
+                  ? `<div class="hint-text">This group chat has no skills attached yet — click the button above to import from the Skill library.</div>`
                   : gkModal.sharedSkills
                       .map(
                         (s, idx) => `
@@ -2240,7 +2338,7 @@ function renderModal(): string {
                             <input type="checkbox" class="switch" data-gk-toggle-skill="${idx}" ${s.enabled ? "checked" : ""} />
                             <strong>${esc(s.name)}</strong>
                           </label>
-                          <button class="icon-op danger" data-gk-del-skill="${idx}" title="移除">${ICO.trash}</button>
+                          <button class="icon-op danger" data-gk-del-skill="${idx}" title="Remove">${ICO.trash}</button>
                         </div>
                         <div class="hint-text">${esc(s.content.slice(0, 140))}</div>
                       </div>
@@ -2258,7 +2356,7 @@ function renderModal(): string {
                   return `
                     <div class="field">
                       <label>${esc(resolveMemberName(m))}</label>
-                      <input class="input" data-gk-role="${esc(mid)}" placeholder="例如：资深架构师 / 安全审计官 / 产品经理" value="${esc(gkModal.memberRoles[mid] || "")}" />
+                      <input class="input" data-gk-role="${esc(mid)}" placeholder="e.g. Senior architect / Security auditor / Product manager" value="${esc(gkModal.memberRoles[mid] || "")}" />
                     </div>
                   `;
                 })
@@ -2270,20 +2368,20 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>群聊知识库、技能与角色</span>
+            <span>Group chat knowledge base, skills & roles</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="tabs-row">
-              <button class="btn sm ${gkModal.tab === "context" ? "primary" : ""}" data-gk-tab="context">共享上下文</button>
-              <button class="btn sm ${gkModal.tab === "skills" ? "primary" : ""}" data-gk-tab="skills">群聊技能 (${gkModal.sharedSkills.filter((s) => s.enabled).length})</button>
-              <button class="btn sm ${gkModal.tab === "roles" ? "primary" : ""}" data-gk-tab="roles">成员角色</button>
+              <button class="btn sm ${gkModal.tab === "context" ? "primary" : ""}" data-gk-tab="context">Shared context</button>
+              <button class="btn sm ${gkModal.tab === "skills" ? "primary" : ""}" data-gk-tab="skills">Group chat skills (${gkModal.sharedSkills.filter((s) => s.enabled).length})</button>
+              <button class="btn sm ${gkModal.tab === "roles" ? "primary" : ""}" data-gk-tab="roles">Member roles</button>
             </div>
             ${tabContent}
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-gk">保存配置</button>
+            <button class="btn" id="btn-cancel-modal">Cancel</button>
+            <button class="btn primary" id="btn-submit-gk">Save settings</button>
           </div>
         </div>
       </div>
@@ -2295,46 +2393,46 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>${modal.editingId ? "编辑 Skill" : "新建自定义 Skill"}</span>
+            <span>${modal.editingId ? "Edit Skill" : "New custom Skill"}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="field-row">
               <div class="field" style="flex:1">
-                <label>技能名称</label>
-                <input id="m-sk-name" class="input" placeholder="如：代码安全审查" value="${esc(modal.name)}" />
+                <label>Skill name</label>
+                <input id="m-sk-name" class="input" placeholder="e.g. Code security review" value="${esc(modal.name)}" />
               </div>
               <div class="field" style="flex:1">
-                <label>Slash 触发词 (/slug)</label>
-                <input id="m-sk-slug" class="input" placeholder="如：sec-review" value="${esc(modal.slug)}" />
+                <label>Slash trigger (/slug)</label>
+                <input id="m-sk-slug" class="input" placeholder="e.g. sec-review" value="${esc(modal.slug)}" />
               </div>
             </div>
             <div class="field-row">
               <div class="field" style="flex:1">
-                <label>分类</label>
-                <input id="m-sk-cat" class="input" placeholder="工程 / 调研 / 写作" value="${esc(modal.category)}" />
+                <label>Category</label>
+                <input id="m-sk-cat" class="input" placeholder="Engineering / Research / Writing" value="${esc(modal.category)}" />
               </div>
               <div class="field" style="flex:1">
-                <label>生效范围</label>
+                <label>Scope</label>
                 <select id="m-sk-scope" class="select">
-                  <option value="global" ${modal.scope === "global" ? "selected" : ""}>全局（Muse 对话 + 群聊）</option>
-                  <option value="muse_chat" ${modal.scope === "muse_chat" ? "selected" : ""}>仅 Muse 对话</option>
-                  <option value="group_chat" ${modal.scope === "group_chat" ? "selected" : ""}>仅群聊</option>
+                  <option value="global" ${modal.scope === "global" ? "selected" : ""}>Global (Muse chats + group chats)</option>
+                  <option value="muse_chat" ${modal.scope === "muse_chat" ? "selected" : ""}>Muse chats only</option>
+                  <option value="group_chat" ${modal.scope === "group_chat" ? "selected" : ""}>Group chats only</option>
                 </select>
               </div>
             </div>
             <div class="field">
-              <label>简短描述</label>
-              <input id="m-sk-desc" class="input" value="${esc(modal.description)}" placeholder="一句话说明这个技能做什么" />
+              <label>Short description</label>
+              <input id="m-sk-desc" class="input" value="${esc(modal.description)}" placeholder="Describe what this skill does in one sentence" />
             </div>
             <div class="field">
-              <label>技能指令正文（支持 {{input}} 占位符）</label>
-              <textarea id="m-sk-content" class="textarea" rows="6" placeholder="输入详细的提示词或工作流指令…">${esc(modal.content)}</textarea>
+              <label>Skill instruction body (supports the {{input}} placeholder)</label>
+              <textarea id="m-sk-content" class="textarea" rows="6" placeholder="Enter detailed prompts or workflow instructions…">${esc(modal.content)}</textarea>
             </div>
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-skill">保存 Skill</button>
+            <button class="btn" id="btn-cancel-modal">Cancel</button>
+            <button class="btn primary" id="btn-submit-skill">Save Skill</button>
           </div>
         </div>
       </div>
@@ -2346,19 +2444,19 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>安装自定义 Muse 插件（JSON 清单）</span>
+            <span>Install a custom Muse plugin (JSON manifest)</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="field-row">
-              <span class="hint-text" style="flex:1">支持声明 <code>customCss</code>、<code>slashCommands</code>、<code>webhooks</code> 与 <code>bundledSkills</code>。</span>
-              <button class="btn xs" id="btn-fill-sample-plugin">填入示例插件</button>
+              <span class="hint-text" style="flex:1">Supports declaring <code>customCss</code>, <code>slashCommands</code>, <code>webhooks</code>, and <code>bundledSkills</code>.</span>
+              <button class="btn xs" id="btn-fill-sample-plugin">Insert sample plugin</button>
             </div>
-            <textarea id="m-pl-json" class="textarea mono" rows="13" placeholder="粘贴插件清单 JSON…">${esc(modal.rawJson)}</textarea>
+            <textarea id="m-pl-json" class="textarea mono" rows="13" placeholder="Paste the plugin manifest JSON…">${esc(modal.rawJson)}</textarea>
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-plugin">验证并安装</button>
+            <button class="btn" id="btn-cancel-modal">Cancel</button>
+            <button class="btn primary" id="btn-submit-plugin">Validate & install</button>
           </div>
         </div>
       </div>
@@ -2372,7 +2470,7 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>配置插件：${esc(pl?.name || pcModal.pluginId)}</span>
+            <span>Configure plugin:${esc(pl?.name || pcModal.pluginId)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
@@ -2380,32 +2478,32 @@ function renderModal(): string {
               pcModal.pluginId === "builtin-auto-approve"
                 ? `
               <div class="field">
-                <label>点击冷却时间（毫秒）</label>
+                <label>Click cooldown (ms)</label>
                 <input id="m-pc-cooldown" class="input" type="number" value="${pcModal.cooldownMs}" />
               </div>
               <div class="field">
-                <label>额外拦截高危关键词（逗号分隔，命中则绝不自动点击）</label>
-                <input id="m-pc-danger" class="input" value="${esc(pcModal.extraDanger)}" placeholder="例如：drop table, 生产环境, 格式化" />
+                <label>Extra high-risk keywords to block (comma-separated; never auto-click on a match)</label>
+                <input id="m-pc-danger" class="input" value="${esc(pcModal.extraDanger)}" placeholder="e.g. drop table, production environment, format" />
               </div>
             `
                 : pcModal.pluginId === "builtin-quota-keepalive"
                   ? `
               <div class="field">
-                <label>后台巡检间隔（分钟，0 为仅手动）</label>
+                <label>Background check interval (minutes, 0 = manual only)</label>
                 <input id="m-pc-interval" class="input" type="number" min="0" max="120" value="${pcModal.intervalMins}" />
               </div>
             `
                   : `
               <div class="field">
-                <label>注入到 Muse 页面的自定义 CSS</label>
+                <label>Custom CSS injected into Muse pages</label>
                 <textarea id="m-pc-css" class="textarea mono" rows="8">${esc(pcModal.customCss)}</textarea>
               </div>
             `
             }
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-plugin-cfg">保存配置</button>
+            <button class="btn" id="btn-cancel-modal">Cancel</button>
+            <button class="btn primary" id="btn-submit-plugin-cfg">Save settings</button>
           </div>
         </div>
       </div>
@@ -2424,7 +2522,8 @@ function render(): void {
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
 
   let stageHtml = "";
-  if (snapshot.activeSection === "accounts") stageHtml = renderAccountsStage();
+  if (snapshot.activeSection === "dashboard") stageHtml = renderDashboardStage();
+  else if (snapshot.activeSection === "accounts") stageHtml = renderAccountsStage();
   else if (snapshot.activeSection === "groups") stageHtml = renderGroupStage();
   else if (snapshot.activeSection === "skills_plugins") stageHtml = renderSkillsPluginsStage();
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
@@ -2485,7 +2584,7 @@ function openNewSkillModal(): Promise<void> {
     name: "",
     slug: "",
     description: "",
-    category: "自定义",
+    category: "Custom",
     scope: "global",
     content: "",
   });
@@ -2509,6 +2608,22 @@ function bindEvents(): void {
 
   document.getElementById("btn-back-workspace")?.addEventListener("click", () => {
     void runAction(() => api.setSection("accounts"));
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-dash-open]").forEach((el) => {
+    el.addEventListener("click", () => {
+      void runAction(() => api.selectAccount(el.dataset.dashOpen!));
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-dash-usage]").forEach((el) => {
+    el.addEventListener("click", () => {
+      void runAction(async () => {
+        const id = el.dataset.dashUsage!;
+        await api.selectAccount(id);
+        await api.refreshAccountQuota(id);
+      });
+    });
   });
 
   document.getElementById("btn-toggle-sidebar")?.addEventListener("click", () => {
@@ -2681,14 +2796,14 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-clear-account]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定清理该账号隔离容器内的所有登录态并重新登录？")) return;
+      if (!confirm("Clear all sign-in state in this account's isolated container and sign in again?")) return;
       void runAction(() => api.clearAccountSession(el.dataset.clearAccount!));
     };
   });
 
   document.querySelectorAll<HTMLElement>("[data-delete-account]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该账号及其隔离容器数据？")) return;
+      if (!confirm("Delete this account and its isolated container data?")) return;
       void runAction(() => api.deleteAccount(el.dataset.deleteAccount!));
     };
   });
@@ -2721,8 +2836,8 @@ function bindEvents(): void {
       const autoSend = (e as MouseEvent).shiftKey;
       void runAction(async () => {
         const res = await api.injectTextToActiveMuse(qp.content, autoSend);
-        if (!res.ok) throw new Error(res.error || "注入失败");
-      }, autoSend ? `已发送「${qp.label}」` : `已填入「${qp.label}」到 Muse 输入框`);
+        if (!res.ok) throw new Error(res.error || "Injection failed");
+      }, autoSend ? `Sent “${qp.label}”` : `Inserted “${qp.label}” into the Muse input box`);
     };
   });
   document.getElementById("btn-manage-prompts")?.addEventListener("click", () => {
@@ -2744,8 +2859,8 @@ function bindEvents(): void {
     if (!sk) return;
     void runAction(async () => {
       const res = await api.injectTextToActiveMuse(sk.content, false);
-      if (!res.ok) throw new Error(res.error || "注入失败");
-    }, `已将技能「${sk.name}」填入 Muse 输入框`);
+      if (!res.ok) throw new Error(res.error || "Injection failed");
+    }, `Inserted skill “${sk.name}” into the Muse input box`);
   });
 
   document.getElementById("btn-empty-group")?.addEventListener("click", () => void openCreateGroupModal());
@@ -2788,7 +2903,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-group]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该群聊？")) return;
+      if (!confirm("Delete this group chat?")) return;
       void runAction(() => api.deleteGroupChat(el.dataset.deleteGroup!));
     };
   });
@@ -2816,7 +2931,7 @@ function bindEvents(): void {
   document.getElementById("btn-group-new-topic")?.addEventListener("click", () => {
     const g = getActiveGroup();
     if (!g) return;
-    const keep = confirm("开启新话题：点击「确定」保留共享上下文，点击「取消」同时清空共享上下文。");
+    const keep = confirm("Start a new topic: click “OK” to keep the shared context, or “Cancel” to clear it as well.");
     void runAction(() => api.startGroupNewTopic(g.id, keep));
   });
 
@@ -2951,7 +3066,7 @@ function bindEvents(): void {
     el.onclick = () => {
       const preset = BUILTIN_SKILL_PRESETS[Number(el.dataset.addPresetSkill)];
       if (!preset) return;
-      void runAction(() => api.upsertSkill(preset), `已添加预设技能「${preset.name}」`);
+      void runAction(() => api.upsertSkill(preset), `Added preset skill “${preset.name}”`);
     };
   });
 
@@ -2968,8 +3083,8 @@ function bindEvents(): void {
       void runAction(async () => {
         await api.setSection("accounts");
         const res = await api.injectTextToActiveMuse(sk.content, false);
-        if (!res.ok) throw new Error(res.error || "请先选中并打开一个 Muse 账号");
-      }, `已将「${sk.name}」填入 Muse 输入框`);
+        if (!res.ok) throw new Error(res.error || "Select and open a Muse account first");
+      }, `Inserted “${sk.name}” into the Muse input box`);
     };
   });
 
@@ -3007,7 +3122,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-skill]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该 Skill？")) return;
+      if (!confirm("Delete this Skill?")) return;
       void runAction(() => api.deleteSkill(el.dataset.deleteSkill!));
     };
   });
@@ -3041,7 +3156,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-plugin]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定卸载该自定义插件及其附带技能？")) return;
+      if (!confirm("Uninstall this custom plugin and its bundled skills?")) return;
       void runAction(() => api.deletePlugin(el.dataset.deletePlugin!));
     };
   });
@@ -3072,6 +3187,12 @@ function bindEvents(): void {
   });
   document.getElementById("btn-import-backup")?.addEventListener("click", () => {
     void runAction(() => api.importEncryptedBackup(syncPassphrase));
+  });
+  document.getElementById("btn-export-all-cookies")?.addEventListener("click", () => {
+    void runAction(() => api.exportAllCookies());
+  });
+  document.getElementById("btn-import-plain-backup")?.addEventListener("click", () => {
+    void runAction(() => api.importPlainBackup());
   });
   document.getElementById("btn-wd-test")?.addEventListener("click", () => {
     void runAction(async () => {
@@ -3172,7 +3293,7 @@ function bindEvents(): void {
     document.getElementById("btn-save-relay-port")?.addEventListener("click", () => {
       const p = Number(rm.portInput);
       if (!Number.isFinite(p) || p < 1024 || p > 65535) {
-        showToast("端口范围需在 1024 ~ 65535 之间", true);
+        showToast("Port must be between 1024 and 65535", true);
         return;
       }
       void runAction(() => api.updateRelayConfig({ port: Math.round(p) }));
@@ -3183,8 +3304,8 @@ function bindEvents(): void {
         rm.diagResult = {
           ok: false,
           normalizedUrl: "",
-          summary: "请先输入中继地址",
-          hint: "填好 Cloudflare Worker 地址后再点测试，或点下方排障助手粘贴部署日志。",
+          summary: "Enter the relay address first",
+          hint: "Enter the Cloudflare Worker address, then test — or paste the deploy log into the troubleshooting assistant below.",
           steps: [],
         };
         render();
@@ -3198,12 +3319,12 @@ function bindEvents(): void {
         if (res.normalizedUrl) {
           rm.relayUrlInput = res.normalizedUrl;
         }
-        showToast(res.ok ? res.summary : `检测未通过：${res.summary}`, !res.ok);
+        showToast(res.ok ? res.summary : `Check failed: ${res.summary}`, !res.ok);
       } catch (err) {
         rm.diagResult = {
           ok: false,
           normalizedUrl: clean,
-          summary: "检测执行失败",
+          summary: "Check failed to run",
           hint: String((err as Error)?.message || err),
           steps: [],
         };
@@ -3252,7 +3373,7 @@ function bindEvents(): void {
       const cmd = (e.currentTarget as HTMLElement).dataset.cmd || "";
       if (cmd) {
         void navigator.clipboard?.writeText(cmd).catch(() => {});
-        showToast("已复制修复命令到剪贴板");
+        showToast("Fix command copied to clipboard");
       }
     });
     document.getElementById("btn-copy-lan-pair")?.addEventListener("click", () => {
@@ -3261,7 +3382,7 @@ function bindEvents(): void {
       const link = base && cfg?.token ? `${base}/#pair=${cfg.token}` : snapshot?.relayState?.pairUrl || "";
       if (link) {
         void navigator.clipboard?.writeText(link).catch(() => {});
-        showToast("已复制局域网配对链接");
+        showToast("LAN pairing link copied");
       }
     });
     document.getElementById("btn-open-lan-preview")?.addEventListener("click", () => {
@@ -3274,11 +3395,11 @@ function bindEvents(): void {
       const link = snapshot?.relayState?.remotePairUrl || "";
       if (link) {
         void navigator.clipboard?.writeText(link).catch(() => {});
-        showToast("已复制公网加密配对链接");
+        showToast("Public encrypted pairing link copied");
       }
     });
     document.getElementById("btn-reset-relay-secrets")?.addEventListener("click", () => {
-      if (!confirm("确定要重置配对密钥吗？旧二维码与已配对的手机将立即断开，需要重新扫码。")) return;
+      if (!confirm("Reset the pairing key? The old QR code and paired phones will be disconnected immediately and will need to scan again.")) return;
       void runAction(() => api.resetRelaySecrets());
     });
   }
@@ -3326,7 +3447,7 @@ function bindEvents(): void {
       m.proxyUrl = proxy;
       m.timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       m.cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
-      m.proxyTestMsg = "正在测速…";
+      m.proxyTestMsg = "Testing speed…";
       render();
       void runAction(async () => {
         const res = await api.testProxy(proxy);
@@ -3458,7 +3579,7 @@ function bindEvents(): void {
         });
         m.name = "";
         render();
-      }, "已添加外部 Agent");
+      }, "External agent added");
     });
   }
 
@@ -3521,7 +3642,7 @@ function bindEvents(): void {
           memberRoles,
         });
         await openModal(null);
-      }, "已保存群聊知识与技能");
+      }, "Group chat knowledge & skills saved");
     });
   }
 
@@ -3539,7 +3660,7 @@ function bindEvents(): void {
           content: (document.getElementById("m-sk-content") as HTMLTextAreaElement).value,
         });
         await openModal(null);
-      }, "已保存 Skill");
+      }, "Skill saved");
     });
   }
 
@@ -3651,12 +3772,12 @@ function patchUpdateProgressInPlace(next: ManagerSnapshot): boolean {
     el.textContent = `${pct}%`;
   });
   document.querySelectorAll<HTMLElement>("[data-upd-progress-msg]").forEach((el) => {
-    el.textContent = nextUpd.message || "正在自动更新…";
+    el.textContent = nextUpd.message || "Updating automatically…";
   });
   const topPill = document.getElementById("btn-open-update-modal");
-  if (topPill) topPill.innerHTML = `${ICO.download} 更新中 ${pct}%`;
+  if (topPill) topPill.innerHTML = `${ICO.download} Updating ${pct}%`;
   const setBtn = document.getElementById("btn-open-update-modal-settings");
-  if (setBtn) setBtn.innerHTML = `${ICO.download} 更新中 ${pct}%`;
+  if (setBtn) setBtn.innerHTML = `${ICO.download} Updating ${pct}%`;
   return true;
 }
 
@@ -3689,7 +3810,7 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
     if (itemMeta) {
       itemMeta.textContent = hasTot
         ? `${formatDownloadSize(d.receivedBytes)} / ${formatDownloadSize(d.totalBytes)} (${pct}%)`
-        : `${formatDownloadSize(d.receivedBytes)} · 下载中…`;
+        : `${formatDownloadSize(d.receivedBytes)} · Downloading…`;
     }
     const itemBar = document.querySelector<HTMLElement>(`[data-dl-item-bar="${d.id}"]`);
     if (itemBar) {

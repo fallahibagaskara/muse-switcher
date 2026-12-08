@@ -1,5 +1,7 @@
 # Muse Switcher — Native macOS & Windows Multi-Account Client for Meta Muse (`muse.ai`)
 
+> **Fork notice:** This is a fork of [lucaisgrowing/muse-switcher](https://github.com/luca-is-growing/muse-switcher), MIT licensed. It is an **English-first, macOS-focused** fork: the UI strings are translated from Chinese to English, a dashboard home view and plain export-all-cookies / import-backup are added, and macOS builds run via GitHub Actions. The original repository and its authors are credited in full; see [`LICENSE`](./LICENSE). The upstream project remains the source of the Windows client, Phone Link / Muse Relay, and most features documented below.
+
 <p align="left">
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·

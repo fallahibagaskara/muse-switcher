@@ -52,7 +52,7 @@ private func curlFetchData(url: String, headers: [String: String], timeoutSec: I
   proc.waitUntilExit()
   guard proc.terminationStatus == 0 else {
     let errTxt = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    throw AppError(errTxt.isEmpty ? "curl 请求失败（退出码 \(proc.terminationStatus)）" : errTxt)
+    throw AppError(errTxt.isEmpty ? "curl request failed (exit code \(proc.terminationStatus))" : errTxt)
   }
   return data
 }
@@ -63,7 +63,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
 
   guard let url = URL(string: GITHUB_LATEST_RELEASE_URL) else {
     state.status = "error"
-    state.message = "更新地址无效"
+    state.message = "Invalid update URL"
     return state
   }
 
@@ -84,7 +84,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
         releaseData = data
         break
       }
-      lastErrMsg = code == 404 ? "仓库暂未发布任何 Release" : "检查更新失败（HTTP \(code)）"
+      lastErrMsg = code == 404 ? "No releases have been published for this repo yet" : "Failed to check for updates (HTTP \(code))"
       if code == 404 { break }
     } catch {
       lastErrMsg = error.localizedDescription
@@ -113,7 +113,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
 
   guard let data = releaseData else {
     state.status = "error"
-    state.message = "检查更新网络失败：\(lastErrMsg ?? "未知错误")"
+    state.message = "Network error while checking for updates: \(lastErrMsg ?? "Unknown error")"
     return state
   }
 
@@ -121,7 +121,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
     guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
           let tagName = obj["tag_name"] as? String else {
       state.status = "error"
-      state.message = "无法解析 Release 数据"
+      state.message = "Could not parse release data"
       return state
     }
 
@@ -167,11 +167,11 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
     state.assetSize = assetSize
     state.publishedAt = publishedAt
     state.status = hasUpdate ? "available" : "up_to_date"
-    state.message = hasUpdate ? "发现新版本 v\(latest)" : "当前已是最新版本（v\(currentVersion)）"
+    state.message = hasUpdate ? "New version available: v\(latest)" : "You are on the latest version (v\(currentVersion))"
     return state
   } catch {
     state.status = "error"
-    state.message = "解析更新信息失败：\(error.localizedDescription)"
+    state.message = "Failed to parse update info: \(error.localizedDescription)"
     return state
   }
 }
@@ -191,7 +191,7 @@ private func downloadViaURLSession(
   let (bytes, resp) = try await session.bytes(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
   guard (200..<300).contains(code) else {
-    throw AppError("下载更新包失败（HTTP \(code)）")
+    throw AppError("Failed to download the update package (HTTP \(code))")
   }
 
   let totalBytes = max(expectedSize ?? 0, resp.expectedContentLength)
@@ -215,7 +215,7 @@ private func downloadViaURLSession(
           lastEmitMs = now
           let frac = totalBytes > 0 ? min(0.82, Double(received) / Double(totalBytes) * 0.82) : 0.4
           let mb = String(format: "%.1f MB", Double(received) / 1_048_576.0)
-          onProgress("downloading", frac, "正在下载更新包（\(mb)）…")
+          onProgress("downloading", frac, "Downloading update package (\(mb))…")
         }
       }
     }
@@ -265,7 +265,7 @@ private func downloadViaCurlFallback(
          let sz = (attrs[.size] as? NSNumber)?.int64Value, sz > 0 {
         let frac = totalBytes > 0 ? min(0.82, Double(sz) / Double(totalBytes) * 0.82) : 0.45
         let mb = String(format: "%.1f MB", Double(sz) / 1_048_576.0)
-        onProgress("downloading", frac, "正在通过兼容通道下载更新包（\(mb)）…")
+        onProgress("downloading", frac, "Downloading update package via compatibility channel (\(mb))…")
       }
     }
     proc.waitUntilExit()
@@ -273,7 +273,7 @@ private func downloadViaCurlFallback(
     guard proc.terminationStatus == 0 else {
       let errTxt = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       let lastLine = errTxt.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
-      throw AppError(lastLine.isEmpty ? "兼容通道下载失败（退出码 \(proc.terminationStatus)）" : "兼容通道下载失败：\(lastLine)")
+      throw AppError(lastLine.isEmpty ? "Compatibility channel download failed (exit code \(proc.terminationStatus))" : "Compatibility channel download failed: \(lastLine)")
     }
     let attrs = try FileManager.default.attributesOfItem(atPath: zipFile.path)
     return (attrs[.size] as? NSNumber)?.int64Value ?? 0
@@ -287,10 +287,10 @@ func downloadAndPrepareAutoUpdate(
   onProgress: @escaping @Sendable (String, Double, String) -> Void
 ) async throws -> (scriptArgs: [String], targetAppPath: String) {
   guard let url = URL(string: downloadUrl) else {
-    throw AppError("下载地址无效")
+    throw AppError("Invalid download URL")
   }
   guard downloadUrl.lowercased().hasSuffix(".zip") else {
-    throw AppError("当前 Release 仅提供非 ZIP 安装包，请点击「前往 GitHub 下载」手动安装")
+    throw AppError("This release only provides a non-ZIP package. Click "Go to GitHub" to install it manually")
   }
 
   let workDir = FileManager.default.temporaryDirectory
@@ -300,7 +300,7 @@ func downloadAndPrepareAutoUpdate(
   let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
   try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
-  onProgress("downloading", 0.05, "正在连接 GitHub 下载更新包…")
+  onProgress("downloading", 0.05, "Connecting to GitHub to download the update…")
 
   var downloadedBytes: Int64 = 0
   var lastDownloadErr: Error?
@@ -308,7 +308,7 @@ func downloadAndPrepareAutoUpdate(
   for attempt in 1...2 {
     do {
       if attempt > 1 {
-        onProgress("downloading", 0.08, "网络连接波动，正在第 \(attempt) 次重试下载…")
+        onProgress("downloading", 0.08, "Network unstable, retrying download (attempt \(attempt))…")
       }
       let sz = try await downloadViaURLSession(
         url: url,
@@ -321,7 +321,7 @@ func downloadAndPrepareAutoUpdate(
         downloadedBytes = sz
         break
       }
-      lastDownloadErr = AppError("下载文件不完整（仅 \(sz) 字节）")
+      lastDownloadErr = AppError("Downloaded file is incomplete (only \(sz) bytes)")
     } catch {
       lastDownloadErr = error
       try? await Task.sleep(nanoseconds: 700_000_000)
@@ -330,7 +330,7 @@ func downloadAndPrepareAutoUpdate(
 
   // Fallback to macOS /usr/bin/curl (--http1.1 + auto-retry) when URLSession hits proxy/TLS issues
   if downloadedBytes < 100_000 {
-    onProgress("downloading", 0.12, "TLS 直连波动，正在自动切换 HTTP/1.1 兼容通道重试…")
+    onProgress("downloading", 0.12, "TLS direct connection unstable, switching to HTTP/1.1 compatibility channel…")
     do {
       let sz = try await downloadViaCurlFallback(
         downloadUrl: downloadUrl,
@@ -342,17 +342,17 @@ func downloadAndPrepareAutoUpdate(
       if sz >= 100_000 {
         downloadedBytes = sz
       } else {
-        throw AppError("兼容通道下载不完整（仅 \(sz) 字节）")
+        throw AppError("Compatibility channel download incomplete (only \(sz) bytes)")
       }
     } catch {
       try? FileManager.default.removeItem(at: workDir)
       let firstMsg = lastDownloadErr?.localizedDescription ?? ""
-      let msg = firstMsg.isEmpty ? error.localizedDescription : "\(firstMsg)（兼容通道：\(error.localizedDescription)）"
+      let msg = firstMsg.isEmpty ? error.localizedDescription : "\(firstMsg) (compatibility channel: \(error.localizedDescription))"
       throw AppError(msg)
     }
   }
 
-  onProgress("installing", 0.86, "正在解压更新包…")
+  onProgress("installing", 0.86, "Extracting update package…")
   let ditto = Process()
   ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
   ditto.arguments = ["-xk", zipFile.path, extractDir.path]
@@ -360,19 +360,19 @@ func downloadAndPrepareAutoUpdate(
   ditto.waitUntilExit()
   guard ditto.terminationStatus == 0 else {
     try? FileManager.default.removeItem(at: workDir)
-    throw AppError("解压更新包失败（退出码 \(ditto.terminationStatus)）")
+    throw AppError("Failed to extract the update package (exit code \(ditto.terminationStatus))")
   }
 
   let items = (try? FileManager.default.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: nil)) ?? []
   guard let newApp = items.first(where: { $0.pathExtension == "app" }) else {
     try? FileManager.default.removeItem(at: workDir)
-    throw AppError("更新包内未找到 .app 程序")
+    throw AppError("No .app found in the update package")
   }
 
   let binPath = newApp.appendingPathComponent("Contents/MacOS/MuseSwitcher").path
   guard FileManager.default.isExecutableFile(atPath: binPath) else {
     try? FileManager.default.removeItem(at: workDir)
-    throw AppError("更新包校验失败：缺少可执行文件")
+    throw AppError("Update package verification failed: missing executable")
   }
 
   let xattrProc = Process()
@@ -391,10 +391,10 @@ func downloadAndPrepareAutoUpdate(
     targetAppPath = "/Applications/Muse Switcher.app"
   } else {
     try? FileManager.default.removeItem(at: workDir)
-    throw AppError("当前目录无写入权限，请点击「前往 GitHub 下载」手动覆盖安装")
+    throw AppError("No write permission for the current directory. Click "Go to GitHub" to install manually by overwriting it")
   }
 
-  onProgress("installing", 0.96, "更新校验完成，即将自动替换并重启…")
+  onProgress("installing", 0.96, "Update verified. Replacing and restarting automatically…")
   let pid = "\(ProcessInfo.processInfo.processIdentifier)"
   return (scriptArgs: [pid, newApp.path, targetAppPath, workDir.path], targetAppPath: targetAppPath)
 }

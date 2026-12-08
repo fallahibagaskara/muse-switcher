@@ -550,6 +550,23 @@ struct SyncImportSummary: Codable {
   var mergedPlugins: Int
 }
 
+// Plain (unencrypted) all-cookies backup: one JSON file holding every
+// account's name and cookies. Unlike the encrypted .musebackup envelope,
+// this file is meant for quick device-to-device moves; treat it like a
+// password and do not share it.
+struct PlainCookieBackupAccount: Codable {
+  var name: String
+  var email: String?
+  var cookies: [CookieSpec]
+}
+
+struct PlainCookieBackup: Codable {
+  var app: String
+  var version: Int
+  var exportedAt: String
+  var accounts: [PlainCookieBackupAccount]
+}
+
 struct WebDavTestResult: Codable {
   var ok: Bool
   var remoteUrl: String
@@ -638,10 +655,10 @@ struct ManagerSnapshot: Codable {
 
 func defaultQuickPrompts() -> [QuickPromptRecord] {
   [
-    QuickPromptRecord(id: "qp-summary", label: "总结要点", content: "请将以上内容提炼为 3~5 条核心结论，并列出下一步行动建议。"),
-    QuickPromptRecord(id: "qp-verify", label: "核查来源", content: "请核查上述结论的关键事实、数据与原始来源，标注存疑之处。"),
-    QuickPromptRecord(id: "qp-table", label: "转成表格", content: "请将以上信息整理成结构清晰的 Markdown 对比表格，突出核心差异。"),
-    QuickPromptRecord(id: "qp-deep", label: "继续深入", content: "请基于刚才的结论继续深入分析底层原因、潜在风险与可执行方案。"),
+    QuickPromptRecord(id: "qp-summary", label: "Summarize key points", content: "Summarize the above into 3–5 key takeaways, and list suggested next steps."),
+    QuickPromptRecord(id: "qp-verify", label: "Verify sources", content: "Check the key facts, figures, and original sources behind the conclusions above, and flag anything questionable."),
+    QuickPromptRecord(id: "qp-table", label: "Convert to table", content: "Organize the above information into a clear, structured Markdown comparison table highlighting the key differences."),
+    QuickPromptRecord(id: "qp-deep", label: "Go deeper", content: "Based on the conclusions above, dig deeper into the underlying causes, potential risks, and actionable solutions."),
   ]
 }
 
@@ -678,11 +695,11 @@ func defaultSkills(_ ts: Int64 = nowMs()) -> [SkillRecord] {
   [
     SkillRecord(
       id: "preset-concise-zh",
-      name: "极致简洁中文",
+      name: "Ultra-Concise Chinese",
       slug: "concise",
-      description: "约束回复直接给结论和关键点，禁止寒暄和铺垫。",
-      category: "通用",
-      content: "统一使用简体中文回复；直接给结论、关键依据和可执行方案，禁止客套和冗余铺垫。",
+      description: "Keep replies to conclusions and key points only — no pleasantries or preamble.",
+      category: "General",
+      content: "Always reply in Simplified Chinese; give the conclusion, key evidence, and actionable plan directly — no pleasantries or redundant preamble.",
       enabled: true,
       scope: "global",
       sourcePath: nil,
@@ -691,11 +708,11 @@ func defaultSkills(_ ts: Int64 = nowMs()) -> [SkillRecord] {
     ),
     SkillRecord(
       id: "preset-arch-review",
-      name: "架构与风险评审",
+      name: "Architecture & Risk Review",
       slug: "arch-review",
-      description: "从稳定性、边界情况、安全性和性能四个维度输出意见。",
-      category: "工程",
-      content: "分析技术方案时优先检查边界情况、并发竞争、权限安全与资源占用，明确指出取舍、潜在风险和可落地的修复建议。",
+      description: "Review from four angles: stability, edge cases, security, and performance.",
+      category: "Engineering",
+      content: "When analysing a technical design, first check edge cases, race conditions, permission security, and resource usage; state the trade-offs, potential risks, and actionable fixes clearly.",
       enabled: false,
       scope: "global",
       sourcePath: nil,
@@ -704,11 +721,11 @@ func defaultSkills(_ ts: Int64 = nowMs()) -> [SkillRecord] {
     ),
     SkillRecord(
       id: "preset-fact-check",
-      name: "交叉事实核查",
+      name: "Cross-check Facts",
       slug: "fact-check",
-      description: "要求先指出前序发言或前提中的漏洞，再补充新结论。",
-      category: "评审",
-      content: "若共享上下文或前序成员发言存在事实错误、逻辑矛盾、假设漏洞或遗漏，请先逐条指出并修正，再给出补充判断。",
+      description: "First point out flaws in earlier messages or assumptions, then add new conclusions.",
+      category: "Review",
+      content: "If the shared context or earlier members' messages contain factual errors, logical contradictions, flawed assumptions, or omissions, point them out and correct them one by one before giving your supplementary judgment.",
       enabled: false,
       scope: "group_chat",
       sourcePath: nil,
@@ -717,11 +734,11 @@ func defaultSkills(_ ts: Int64 = nowMs()) -> [SkillRecord] {
     ),
     SkillRecord(
       id: "preset-deep-research",
-      name: "深度调研报告",
+      name: "In-depth Research Report",
       slug: "research",
-      description: "结构化输出背景、多维对比表、核心结论与来源标注。",
-      category: "调研",
-      content: "请以结构化调研报告格式回答：1) 核心结论摘要（3条以内）；2) 关键维度对比表；3) 风险与盲区；4) 推荐下一步行动。",
+      description: "Structured output: background, multi-dimensional comparison tables, key conclusions, and source citations.",
+      category: "Research",
+      content: "Answer as a structured research report: 1) Key conclusions summary (max 3); 2) Comparison table across key dimensions; 3) Risks and blind spots; 4) Recommended next steps.",
       enabled: false,
       scope: "global",
       sourcePath: nil,
@@ -730,11 +747,11 @@ func defaultSkills(_ ts: Int64 = nowMs()) -> [SkillRecord] {
     ),
     SkillRecord(
       id: "preset-code-refactor",
-      name: "代码重构专家",
+      name: "Code Refactoring Expert",
       slug: "refactor",
-      description: "聚焦可读性、模块化、类型安全与最小变更原则。",
-      category: "工程",
-      content: "审查或重构代码时遵循最小变更原则：优先消除隐蔽 bug、边界漏洞和重复逻辑，保持接口向后兼容，并附上关键改动说明与测试建议。",
+      description: "Focus on readability, modularity, type safety, and minimal changes.",
+      category: "Engineering",
+      content: "When reviewing or refactoring code, follow the minimal-change principle: first eliminate hidden bugs, edge-case flaws, and duplicated logic; keep interfaces backward compatible, and include notes on key changes and testing suggestions.",
       enabled: false,
       scope: "muse_chat",
       sourcePath: nil,
@@ -748,9 +765,9 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
   [
     PluginRecord(
       id: "builtin-auto-approve",
-      name: "工具权限自动审批",
+      name: "Auto-approve Tool Permissions",
       version: "1.0.0",
-      description: "自动识别 Muse 页面中的工具/命令单次授权弹窗并点击「允许」，严格拦截删除、退出登录、支付、改密等高危操作。",
+      description: "Automatically detects one-time tool/command authorization popups on the Muse page and clicks “Allow”, while strictly blocking high-risk actions such as deleting, signing out, paying, or changing passwords.",
       author: "Muse Switcher",
       builtin: true,
       enabled: false,
@@ -768,9 +785,9 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
     ),
     PluginRecord(
       id: "builtin-quick-skill-palette",
-      name: "页内 Skill 快捷指令 (/slash)",
+      name: "In-page Skill Shortcuts (/slash)",
       version: "1.0.0",
-      description: "在 Muse 对话框中输入 / 触发全局 Skill 与插件快捷指令补全，一键展开技能模板，并支持顶栏快捷注入。",
+      description: "Type / in the Muse composer to trigger autocomplete for global Skills and plugin shortcuts, expand a skill template with one click, and inject shortcuts from the top bar.",
       author: "Muse Switcher",
       builtin: true,
       enabled: true,
@@ -780,15 +797,15 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
       slashCommands: [
         PluginSlashCommand(
           command: "summary",
-          title: "总结要点",
-          description: "将当前内容提炼为 3-5 条核心结论",
-          template: "请将以下内容提炼为 3~5 条核心结论，并列出待办事项：\n\n{{input}}"
+          title: "Summarize key points",
+          description: "Distill the current content into 3–5 key conclusions",
+          template: "Summarize the following into 3–5 key conclusions, and list the to-dos:\n\n{{input}}"
         ),
         PluginSlashCommand(
           command: "translate",
-          title: "中英互译（信达雅）",
-          description: "自动识别语言并给出自然流畅的译文",
-          template: "请将以下内容自然流畅地翻译（中文翻英文，其他语言翻简体中文），保留术语准确性：\n\n{{input}}"
+          title: "Chinese–English Translation",
+          description: "Auto-detect the language and give a natural, fluent translation",
+          template: "Translate the following naturally and fluently (Chinese to English; other languages to Simplified Chinese), keeping terminology accurate:\n\n{{input}}"
         ),
       ],
       webhooks: nil,
@@ -797,9 +814,9 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
     ),
     PluginRecord(
       id: "builtin-conversation-exporter",
-      name: "Muse 对话导出 Markdown",
+      name: "Export Muse Chat to Markdown",
       version: "1.0.0",
-      description: "一键提取当前 Muse 会话的完整消息记录，导出为结构化 Markdown 文件。",
+      description: "Extract the full message history of the current Muse conversation and export it as a structured Markdown file.",
       author: "Muse Switcher",
       builtin: true,
       enabled: true,
@@ -813,9 +830,9 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
     ),
     PluginRecord(
       id: "builtin-custom-theme-css",
-      name: "Muse 页面布局与样式增强",
+      name: "Muse Page Layout & Style Enhancements",
       version: "1.0.0",
-      description: "向 Muse 页面安全注入自定义 CSS（如宽屏对话、紧凑排版、隐藏冗余横幅等）。",
+      description: "Safely inject custom CSS into the Muse page (e.g. wide chat, compact layout, hiding redundant banners).",
       author: "Muse Switcher",
       builtin: true,
       enabled: false,
@@ -829,9 +846,9 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
     ),
     PluginRecord(
       id: "builtin-quota-keepalive",
-      name: "后台保活与额度自动巡检",
+      name: "Background Keep-alive & Quota Auto-check",
       version: "1.0.0",
-      description: "定时检测已登录 Muse 账号的会话有效性与订阅/额外额度，支持后台预热秒切与可选同代理隔离。",
+      description: "Periodically check the session validity and subscription/extra quota of signed-in Muse accounts, with background warm-up for instant switching and optional same-proxy isolation.",
       author: "Muse Switcher",
       builtin: true,
       enabled: true,
@@ -895,7 +912,7 @@ func builtinSiteAdapters() -> [SiteAdapterConfig] {
     ),
     SiteAdapterConfig(
       id: "generic",
-      name: "通用适配兜底",
+      name: "Generic Adapter Fallback",
       hostPatterns: ["*"],
       composerSelectors: ["textarea", "[contenteditable=\"true\"]", "[role=\"textbox\"]"],
       sendButtonSelectors: ["button[data-testid*=\"send\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[type=\"submit\"]"],
@@ -987,8 +1004,8 @@ enum StorePersistence {
       parsed.plugins[idx].enabled = parsed.settings.autoApprove
     }
     for i in parsed.accounts.indices {
-      if parsed.accounts[i].authState == "authenticated" && parsed.accounts[i].alias.hasPrefix("待登录账号") {
-        let fallback = parsed.accounts[i].alias.replacingOccurrences(of: "待登录账号", with: "Muse 账号")
+      if parsed.accounts[i].authState == "authenticated" && parsed.accounts[i].alias.hasPrefix("Account awaiting sign-in") {
+        let fallback = parsed.accounts[i].alias.replacingOccurrences(of: "Account awaiting sign-in", with: "Muse Account")
         parsed.accounts[i].alias = parsed.accounts[i].email ?? parsed.accounts[i].displayName ?? fallback
         parsed.accounts[i].autoAlias = true
       }

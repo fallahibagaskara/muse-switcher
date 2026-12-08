@@ -91,7 +91,7 @@ describe("Cookies parser, exporter, email hint & expiry", () => {
     const exp = summarizeCookieExpiry(cookies, now);
     assert.equal(exp.sessionOnly, false);
     assert.ok(exp.expiresAtMs && exp.expiresAtMs - now < 15 * 86400_000);
-    assert.match(formatRemainingExpiry(exp.expiresAtMs, exp.sessionOnly, now).text, /剩余 1[34] 天/);
+    assert.match(formatRemainingExpiry(exp.expiresAtMs, exp.sessionOnly, now).text, /1[34] days remaining/);
   });
 });
 
@@ -216,7 +216,7 @@ describe("Group chat mentions, workflows & summarization", () => {
     assert.ok(prompt.systemPrompt.includes("系统架构师"));
     assert.ok(prompt.systemPrompt.includes("高并发读多写少场景"));
     assert.ok(prompt.systemPrompt.includes("只说重点"));
-    assert.ok(prompt.combinedWebPrompt.includes("不要复述上方方括号标题"));
+    assert.ok(prompt.combinedWebPrompt.includes("do not repeat the bracketed headings above"));
 
     const summary = summarizeLatestRoundForContext(group);
     assert.ok(summary && summary.includes("Muse一号") && summary.includes("双层 LRU"));

@@ -9,7 +9,7 @@ func normalizeAccountProxy(_ raw: String?) throws -> String? {
         ["http", "https", "socks5"].contains(scheme),
         let host = u.host, !host.isEmpty,
         let port = u.port, (1...65535).contains(port) else {
-    throw AppError("代理格式无效，示例：http://127.0.0.1:7890 或 socks5://127.0.0.1:7890")
+    throw AppError("Invalid proxy format, e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7890")
   }
   return "\(scheme)://\(host):\(port)"
 }
@@ -41,10 +41,10 @@ func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
       let (_, resp) = try await URLSession.shared.data(for: req)
       let ms = Int(Date().timeIntervalSince(start) * 1000)
       let code = (resp as? HTTPURLResponse)?.statusCode
-      return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: false, message: "系统网络连通 · \(ms) ms (HTTP \(code ?? 200))")
+      return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: false, message: "Direct connection OK · \(ms) ms (HTTP \(code ?? 200))")
     } catch {
       let ms = Int(Date().timeIntervalSince(start) * 1000)
-      return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: false, message: "连接失败（\(error.localizedDescription)，耗时 \(ms) ms）")
+      return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: false, message: "Connection failed (\(error.localizedDescription), took \(ms) ms)")
     }
   }
 
@@ -78,10 +78,10 @@ func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
     let (_, resp) = try await session.data(for: req)
     let ms = Int(Date().timeIntervalSince(start) * 1000)
     let code = (resp as? HTTPURLResponse)?.statusCode
-    return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: true, message: "代理连通 · \(ms) ms (HTTP \(code ?? 200))")
+    return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: true, message: "Proxy reachable · \(ms) ms (HTTP \(code ?? 200))")
   } catch {
     let ms = Int(Date().timeIntervalSince(start) * 1000)
-    return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "代理不可用（\(error.localizedDescription)，耗时 \(ms) ms）")
+    return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "Proxy unavailable (\(error.localizedDescription), took \(ms) ms)")
   }
 }
 
@@ -105,7 +105,7 @@ func executeOpenAiApiTurn(
 ) async throws -> String {
   let cleanBase = agent.baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
   let endpointStr = cleanBase.hasSuffix("/chat/completions") ? cleanBase : "\(cleanBase)/chat/completions"
-  guard let endpoint = URL(string: endpointStr) else { throw AppError("API Base URL 无效") }
+  guard let endpoint = URL(string: endpointStr) else { throw AppError("Invalid API Base URL") }
 
   var messages: [[String: String]] = []
   if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -148,7 +148,7 @@ func executeOpenAiApiTurn(
       onProgress(clean)
       return clean
     }
-    throw AppError("API 返回 JSON 缺少有效回复内容")
+    throw AppError("API JSON response has no valid reply")
   }
 
   var acc = ""
@@ -175,7 +175,7 @@ func executeOpenAiApiTurn(
     }
   }
   let finalOut = acc.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !finalOut.isEmpty else { throw AppError("模型 API 未返回有效回复") }
+  guard !finalOut.isEmpty else { throw AppError("Model API returned no valid reply") }
   onProgress(finalOut)
   return finalOut
 }
@@ -232,7 +232,7 @@ func executeLocalCliTurn(
       do {
         try proc.run()
       } catch {
-        cont.resume(throwing: AppError("启动本地 CLI「\(agent.command)」失败：\(error.localizedDescription)"))
+        cont.resume(throwing: AppError("Failed to start local CLI "\(agent.command)": \(error.localizedDescription)"))
         return
       }
 
@@ -247,7 +247,7 @@ func executeLocalCliTurn(
       DispatchQueue.global().async { proc.waitUntilExit(); waitGroup.leave() }
       if waitGroup.wait(timeout: deadline) == .timedOut {
         proc.terminate()
-        cont.resume(throwing: AppError("本地 CLI 执行超时（120 秒）"))
+        cont.resume(throwing: AppError("Local CLI timed out (120 seconds)"))
         return
       }
       outPipe.fileHandleForReading.readabilityHandler = nil
@@ -262,7 +262,7 @@ func executeLocalCliTurn(
         onProgress(outText)
         cont.resume(returning: outText)
       } else {
-        let msg = errText.isEmpty ? "本地 CLI 退出码 \(proc.terminationStatus)，未输出有效内容" : String(errText.prefix(240))
+        let msg = errText.isEmpty ? "Local CLI exited with code \(proc.terminationStatus) and produced no valid output" : String(errText.prefix(240))
         cont.resume(throwing: AppError(msg))
       }
     }
@@ -271,7 +271,7 @@ func executeLocalCliTurn(
 
 func executePluginWebhook(action: PluginWebhookAction, input: String, account: String, url: String) async throws -> String {
   let renderedUrlStr = renderMacroTemplate(action.url, input: input, account: account, url: url)
-  guard let endpoint = URL(string: renderedUrlStr) else { throw AppError("Webhook URL 无效") }
+  guard let endpoint = URL(string: renderedUrlStr) else { throw AppError("Invalid Webhook URL") }
   var req = URLRequest(url: endpoint)
   req.httpMethod = action.method
   req.timeoutInterval = 30
@@ -292,5 +292,5 @@ func executePluginWebhook(action: PluginWebhookAction, input: String, account: S
       if let s = obj[k] as? String { return s }
     }
   }
-  return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Webhook 执行成功" : text.trimmingCharacters(in: .whitespacesAndNewlines)
+  return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Webhook executed successfully" : text.trimmingCharacters(in: .whitespacesAndNewlines)
 }

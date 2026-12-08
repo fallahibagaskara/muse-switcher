@@ -155,6 +155,15 @@ export interface MuseDesktopApi {
   importEncryptedBackup: (
     passphrase: string
   ) => Promise<{ snapshot: ManagerSnapshot; summary: SyncImportSummary | null }>;
+  exportAllCookies: () => Promise<{
+    savedPath: string | null;
+    accountCount: number;
+    cookieCount: number;
+  }>;
+  importPlainBackup: () => Promise<{
+    snapshot: ManagerSnapshot;
+    summary: { addedAccounts: number; cookieCount: number } | null;
+  }>;
   importLegacyChromeExport: () => Promise<{ snapshot: ManagerSnapshot; imported: number }>;
   testWebDav: (cfg: WebDavConfig) => Promise<WebDavTestResult>;
   pushWebDav: (cfg: WebDavConfig, passphrase: string) => Promise<WebDavPushResult>;
@@ -211,7 +220,7 @@ async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
   if (tauriInvoke) {
     return await tauriInvoke<T>("muse_dispatch", { method, args });
   }
-  throw new Error("请在 Muse Switcher 桌面客户端中运行");
+  throw new Error("Please run in the Muse Switcher desktop app");
 }
 
 export function createNativeMuseApi(): MuseDesktopApi {
@@ -294,6 +303,8 @@ export function createNativeMuseApi(): MuseDesktopApi {
 
     exportEncryptedBackup: (passphrase) => invoke("exportEncryptedBackup", passphrase),
     importEncryptedBackup: (passphrase) => invoke("importEncryptedBackup", passphrase),
+    exportAllCookies: () => invoke("exportAllCookies"),
+    importPlainBackup: () => invoke("importPlainBackup"),
     importLegacyChromeExport: () => invoke("importLegacyChromeExport"),
     testWebDav: (cfg) => invoke("testWebDav", cfg),
     pushWebDav: (cfg, passphrase) => invoke("pushWebDav", cfg, passphrase),
