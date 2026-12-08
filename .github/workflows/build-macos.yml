@@ -15,7 +15,7 @@ jobs:
   build-macos:
     # macos-14 was retired by GitHub on 2026-11-02; macos-15 is the
     # closest replacement (Xcode 16.4 default; swiftc still targets macOS 14.0).
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
