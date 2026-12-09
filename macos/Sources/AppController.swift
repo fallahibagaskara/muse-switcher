@@ -3856,7 +3856,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             }
           }
         }
-        return (true, [
+        let threadsView: [String: Any] = [
           "accountId": accId,
           "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
           "title": (obj["title"] as? String) ?? "Muse",
@@ -3866,7 +3866,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "navTabs": (obj["navTabs"] as? [[String: Any]]) ?? [],
           "newSideChatLabel": (obj["newSideChatLabel"] as? String) ?? "",
           "newSpaceLabel": (obj["newSpaceLabel"] as? String) ?? "",
-        ], nil)
+        ]
+        return (true, threadsView, nil)
 
       case "relay.listSpaces":
         guard let accId = params["accountId"] as? String,
@@ -3899,7 +3900,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
         let viewObj = (try? JSONSerialization.jsonObject(with: Data(viewRaw.utf8)) as? [String: Any]) ?? [:]
-        return (true, [
+        let spacesView: [String: Any] = [
           "accountId": accId,
           "title": (obj["title"] as? String) ?? "Spaces",
           "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
@@ -3910,7 +3911,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "newSpaceLabel": (obj["newSpaceLabel"] as? String) ?? "",
           "summaryText": (viewObj["summaryText"] as? String) ?? "",
           "hasIframe": (viewObj["hasIframe"] as? Bool) ?? false,
-        ], nil)
+        ]
+        return (true, spacesView, nil)
 
       case "relay.openSpace":
         guard let accId = params["accountId"] as? String,
