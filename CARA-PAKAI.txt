@@ -1,0 +1,54 @@
+MUSE SWITCHER FORK — MERGE UPSTREAM v1.6.5 + v1.6.6 JADI v1.6.7
+=============================================================
+Isi ZIP ini: 40 file (union lengkap). Aman dipakai di atas clone
+fork v1.6.6 apa pun — file yang sudah benar akan tertimpa dengan
+isi yang sama persis.
+
+Yang dibawa dari upstream v1.6.5 + v1.6.6:
+- Spaces di HP dipisah dari side-chats (layar Spaces sendiri)
+- Spaces di HP bisa live view + tap/scroll dari HP
+- Semua fitur fork tetap ada: UI Inggris, dashboard, backup cookie
+  + dedup import, updater ke repo kamu, fullscreen topbar fix.
+
+CARA PAKAI (di Mac, di dalam folder clone muse-switcher):
+---------------------------------------------------------
+1. cd /Users/fallahibagaskara/desktop/muse-switcher
+2. unzip -o ~/Downloads/muse-switcher-fork-v167-changes.zip
+3. Hapus file hasil build lama (sudah tidak dipakai upstream):
+   rm -f docs/mobile/assets/index-m6qJkD_s.js docs/mobile/assets/index-oFWCf8tm.css
+4. Hapus ZIP ini dari folder clone supaya tidak ikut ke-commit:
+   rm -f muse-switcher-fork-v167-changes.zip
+5. npm ci
+6. npm run build:app
+   (kalau ada error swiftc, kirim lognya ke Jamal)
+7. Cek aplikasi jalan: dashboard, akun-akun, dan coba buka
+   Spaces dari HP kalau sempat.
+8. Commit + push:
+   git add -A
+   git commit -m "merge upstream v1.6.5+v1.6.6; bump to 1.6.7"
+   git push
+9. Buat Release v1.6.7 di GitHub (web UI atau gh), tag v1.6.7.
+   Tag akan memicu kedua workflow (macOS Intel + Windows).
+10. Buat .zip arm64 buat auto-update, lalu upload .dmg + .zip:
+    npm run build:dmg
+    mkdir -p dist-release
+    ditto -c -k --keepParent "dist/Muse Switcher.app" \
+      "dist-release/Muse-Switcher-1.6.7-macOS-arm64.zip"
+    gh release upload v1.6.7 \
+      dist/release-1.6.7/Muse-Switcher-1.6.7-macOS-arm64.dmg \
+      dist-release/Muse-Switcher-1.6.7-macOS-arm64.zip \
+      -R fallahibagaskara/muse-switcher
+    (atau upload lewat web UI)
+
+CATATAN PENTING — TES AUTO-UPDATE KALI INI:
+Rilis v1.6.7 nanti akan punya DUA .zip macOS (arm64 + x86_64 dari
+run Intel), sama seperti v1.6.6. Tes auto-update kemarin (v1.6.5
+ke v1.6.6) terjadi SEBELUM file x86_64 muncul, jadi belum terbukti
+updater milih yang arm64 saat dua .zip berdampingan. Tes update
+dari app v1.6.6 ke v1.6.7 kali ini AKAN membuktikannya — updater
+diprogram milih .zip yang namanya ada "arm64" dulu. Kalau update
+berhasil dan versi jadi 1.6.7, berarti picker-nya benar.
+
+Workflow tetap macos-15-intel (tidak berubah). Jangan klik
+"Update automatically" di app lama v1.6.3 (itu masih nunjuk ke
+upstream) — pakai app v1.6.6 buat tes update ke v1.6.7.

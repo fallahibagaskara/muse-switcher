@@ -2678,6 +2678,70 @@ enum MuseScripts {
   })();
   """#
 
+  static let relayOpenSpacesJs: String = #"""
+  (() => {
+    try {
+      const isVis = (el, minW = 14, minH = 14) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minW || r.height < minH) return false;
+        try {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+        } catch (_) {}
+        return true;
+      };
+      const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+      const MAIN_OR_FEED_RE = /^(?:主聊|主聊天|主对话|Main\s*chat|动态|Feed|Activity)$/i;
+      const SPACE_TAB_RE = /^(?:空间|全部空间|我的空间|Spaces|Workspace|工作空间)$/i;
+      const SIDEBAR_BTN_RE = /(?:侧边栏|展开|菜单|sidebar|drawer|menu|navigation|nav)/i;
+
+      const clickables = Array.from(document.querySelectorAll('a, button, [role="button"], [role="tab"], [role="menuitem"], summary, div[tabindex="0"]'))
+        .filter((el) => isVis(el, 16, 16));
+
+      // If left primary rail is already visible (主聊天/动态 visible on left), don't accidentally click a Space item
+      const leftRailVisible = clickables.some((el) => {
+        const r = el.getBoundingClientRect();
+        const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+        return r.left < 280 && MAIN_OR_FEED_RE.test(txt);
+      });
+      if (leftRailVisible) {
+        return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true, kind: 'left_rail' });
+      }
+
+      // 1) Look for an explicit "空间" / "/spaces" top-level nav tab (never a user space like "空间总入口")
+      const spaceTab = clickables.find((el) => {
+        const href = (el.getAttribute('href') || '').toLowerCase();
+        const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+        const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        return href === '/spaces' || href.endsWith('/spaces') || SPACE_TAB_RE.test(txt) || SPACE_TAB_RE.test(aria);
+      });
+      if (spaceTab) {
+        if (spaceTab.getAttribute('aria-expanded') === 'true') return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true });
+        spaceTab.click();
+        return JSON.stringify({ ok: true, clicked: true, kind: 'space_tab', label: clean(spaceTab.innerText || spaceTab.getAttribute('aria-label') || 'Spaces') });
+      }
+
+      // 2) Otherwise expand collapsed top-left sidebar toggle so the Spaces list appears
+      const topLeftBtns = clickables.filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width >= 20 && r.width <= 110 && r.height >= 20 && r.height <= 64 && r.left < 130 && r.top < 110;
+      });
+      const toggleBtn = topLeftBtns.find((b) => {
+        const lbl = clean((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || ''));
+        return SIDEBAR_BTN_RE.test(lbl);
+      }) || topLeftBtns[0];
+      if (toggleBtn) {
+        toggleBtn.click();
+        return JSON.stringify({ ok: true, clicked: true, kind: 'sidebar_toggle', label: clean(toggleBtn.getAttribute('aria-label') || toggleBtn.innerText || '') });
+      }
+      return JSON.stringify({ ok: true, clicked: false });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
+
   static let relayListThreadsJs: String = #"""
   (() => {
     try {
@@ -2692,15 +2756,19 @@ enum MuseScripts {
         return true;
       };
       const cleanLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-      const NAV_SECTION_RE = /^(?:对话|聊天|主聊|主对话|主页|首页|消息|Chat|Chats|Home|空间|Spaces|工作台|电脑|Computer|Workspace|邮件|收件箱|Inbox|Mail|媒体|视频|Media|应用|插件|工具|连接|Apps|Tools|Integrations|设置|偏好|偏好设置|Settings|Preferences)$/i;
+      const NAV_SECTION_RE = /^(?:对话|聊天|主页|首页|消息|Chat|Chats|Home|空间|Spaces|工作台|电脑|Computer|Workspace|邮件|收件箱|Inbox|Mail|媒体|视频|Media|应用|插件|工具|连接|Apps|Tools|Integrations|设置|偏好|偏好设置|Settings|Preferences)$/i;
+      const MAIN_CHAT_RE = /^(?:主聊|主聊天|主对话|Main\s*chat|Main)$/i;
+      const FEED_RE = /^(?:动态|Activity|Feed|Updates|探索|Discover)$/i;
       const TRIGGER_OR_CHROME_RE = /^(?:旁聊|子对话|侧边对话|Side\s*chats?|Side\s*threads?|Threads?|最近|历史|全部|置顶|Pinned|Recent|History|All|关闭|Close|返回|Back|退出|注销|登录|注册|Log out|Sign out|Upgrade|升级|帮助|Help|隐私|Privacy|条款|Terms|折叠|收起|展开|Collapse|Expand|Search|搜索|更多|更多选项|More|发送|Send|停止|Stop|分享|Share|编辑|Edit|删除|Delete|取消|Cancel|确认|Confirm)$/i;
       const NEW_THREAD_RE = /^(?:新建旁聊|新旁聊|开始旁聊|新建对话|新对话|发起旁聊|New\s*side\s*chat|New\s*thread|New\s*chat|\+\s*(?:旁聊|新建|New))$/i;
+      const NEW_SPACE_RE = /^(?:新建空间|新空间|创建空间|New\s*space|Create\s*space|\+\s*空间)$/i;
+      const SPACE_HEADING_RE = /(?:空间|Spaces?|工作空间|Workspace|文档|笔记|知识库)/i;
+      const SIDE_HEADING_RE = /(?:旁聊|子对话|Side\s*chats?|Side\s*threads?|Threads?)/i;
 
       const curPath = (location.pathname || '/').replace(/\/+$/, '') || '/';
       const winW = window.innerWidth || 1000;
       const winH = window.innerHeight || 800;
 
-      // Identify main composer/chat stream container so we never mistake chat message bubbles for side-chat rows
       const composer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
         .filter((el) => isVis(el, 80, 14))
         .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0] || null;
@@ -2714,10 +2782,9 @@ enum MuseScripts {
         }
       }
 
-      const threads = [];
       const navTabs = [];
       let newSideChatLabel = '';
-      const seenThreadKeys = new Set();
+      let newSpaceLabel = '';
       const seenNavKeys = new Set();
 
       const parseHref = (el) => {
@@ -2740,7 +2807,7 @@ enum MuseScripts {
         navTabs.push({ label: label || pathname.replace(/^\//, '') || 'Main chat', href: fullHref, pathname, active: Boolean(isActive), unread: Boolean(hasUnread) });
       };
 
-      // 1) Collect all visible Muse top-level nav links / bottom bar tabs
+      // 1) Collect Muse top-level nav links / bottom bar tabs
       for (const el of document.querySelectorAll('nav a, nav button, aside a, aside button, [role="navigation"] a, [role="navigation"] button, a[href^="/"]')) {
         if (!isVis(el, 18, 18)) continue;
         const r = el.getBoundingClientRect();
@@ -2749,8 +2816,8 @@ enum MuseScripts {
         const txt = cleanLine((el.innerText || '').split(/\r?\n/)[0] || '');
         const label = (txt || aria).slice(0, 36);
         const inBottomOrNav = r.top > winH - 110 || Boolean(el.closest('nav, [role="navigation"]')) || r.left < 96;
-        const isKnownPath = /^\/(?:spaces|settings|inbox|mail|media|apps|tools|computer|profile|account|explore|files|memory)?$/.test(pathname);
-        if ((NAV_SECTION_RE.test(label) || (isKnownPath && pathname)) && inBottomOrNav) {
+        const isKnownPath = /^\/(?:spaces|settings|inbox|mail|media|apps|tools|computer|profile|account|explore|files|memory|feed|activity)?$/.test(pathname);
+        if ((NAV_SECTION_RE.test(label) || FEED_RE.test(label) || (isKnownPath && pathname)) && inBottomOrNav) {
           const isActive = el.getAttribute('aria-current') === 'page' || el.getAttribute('aria-selected') === 'true' || (pathname && pathname === curPath);
           const hasUnread = Boolean(el.querySelector('[class*="unread" i], [class*="dot" i], [class*="badge" i]') || /未读|unread/i.test(aria));
           const displayLabel = label || (pathname === '/' ? 'Main chat' : pathname === '/spaces' ? 'Spaces' : pathname === '/settings' ? 'Settings' : pathname.replace(/^\//, ''));
@@ -2758,67 +2825,103 @@ enum MuseScripts {
         }
       }
 
-      // 2) Locate all likely side-chat containers: open dialogs/drawers/menus, aside/nav, or left-hand panels
+      // 2) Locate sidebar / drawer / popover / rail containers (including non-scrolling flex rails!)
       const containerSet = new Set();
       for (const sel of ['[role="dialog"]', '[aria-modal="true"]', '[role="menu"]', '[role="listbox"]', '[role="tree"]', 'aside', 'nav', '[role="navigation"]']) {
         for (const c of document.querySelectorAll(sel)) {
-          if (isVis(c, 120, 80)) containerSet.add(c);
+          if (isVis(c, 80, 80)) containerSet.add(c);
         }
       }
-      // Also include any visible left-column or floating overlay panel that contains stacked clickable rows
       for (const el of document.querySelectorAll('div, section, ul')) {
-        if (!isVis(el, 140, 120)) continue;
+        if (!isVis(el, 100, 120)) continue;
         if (chatMainCol && (el === chatMainCol || chatMainCol.contains(el))) continue;
         const r = el.getBoundingClientRect();
-        if (r.width <= 460 && r.left < winW * 0.45 && r.height >= 140) {
-          const st = getComputedStyle(el);
-          if (/(auto|scroll|overlay)/.test(st.overflowY || '') || st.position === 'fixed' || st.position === 'absolute') {
-            containerSet.add(el);
-          }
+        if (r.width <= 480 && r.left < winW * 0.55 && r.height >= 140) {
+          try {
+            const st = getComputedStyle(el);
+            if (/(auto|scroll|overlay)/.test(st.overflowY || '') || st.position === 'fixed' || st.position === 'absolute' || (r.left <= 36 && r.width <= 320 && r.height >= winH * 0.45)) {
+              containerSet.add(el);
+            }
+          } catch (_) {}
         }
       }
 
       const rowCandidates = [];
       const seenEls = new Set();
       const considerEl = (el, inDialogOrDrawer) => {
-        if (!el || seenEls.has(el) || !isVis(el, 48, 24)) return;
+        if (!el || seenEls.has(el) || !isVis(el, 44, 24)) return;
         if (chatMainCol && chatMainCol.contains(el) && !el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], aside, nav')) return;
         const r = el.getBoundingClientRect();
         if (r.height < 24 || r.height > 136 || r.width > 520) return;
-        if (r.top > winH - 76 && !inDialogOrDrawer) return; // skip bottom tab bar
+        if (r.top > winH - 76 && !inDialogOrDrawer) return;
         seenEls.add(el);
         rowCandidates.push({ el, r, inDialogOrDrawer });
       };
 
       for (const container of containerSet) {
         const inDialog = Boolean(container.matches('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]'));
-        // Check explicit interactive roles & links
         for (const el of container.querySelectorAll('a[href], button, [role="button"], [role="listitem"], [role="option"], [role="menuitem"], [role="treeitem"], [tabindex="0"], li')) {
           considerEl(el, inDialog);
         }
-        // Check React cursor:pointer div rows inside side-chat lists
         for (const el of container.querySelectorAll('div')) {
-          if (seenEls.has(el) || !isVis(el, 100, 28)) continue;
+          if (seenEls.has(el) || !isVis(el, 84, 28)) continue;
           const r = el.getBoundingClientRect();
           if (r.height < 28 || r.height > 116 || r.width > 460) continue;
           try {
-            if (getComputedStyle(el).cursor === 'pointer') {
-              considerEl(el, inDialog);
-            }
+            if (getComputedStyle(el).cursor === 'pointer') considerEl(el, inDialog);
           } catch (_) {}
         }
       }
-
-      // Also scan explicit conversation links anywhere on page
-      for (const a of document.querySelectorAll('a[href*="/c/"], a[href*="/chat/"], a[href*="/thread"], a[href*="/side"], a[href*="/conversation"]')) {
+      // Also sweep left-rail interactive items directly (even if parent container is a plain static flex div)
+      const leftRailLimit = Math.min(340, winW * 0.42);
+      for (const el of document.querySelectorAll('a[href], button, [role="button"], [role="listitem"], [role="menuitem"], [role="treeitem"], [tabindex="0"]')) {
+        if (seenEls.has(el) || !isVis(el, 44, 24)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.left < leftRailLimit && r.right <= leftRailLimit + 100 && r.height >= 24 && r.height <= 96) {
+          considerEl(el, false);
+        }
+      }
+      for (const a of document.querySelectorAll('a[href*="/c/"], a[href*="/chat/"], a[href*="/thread"], a[href*="/side"], a[href*="/conversation"], a[href*="/space"], a[href*="/spaces/"]')) {
         considerEl(a, true);
       }
 
-      // Remove wrapper elements that strictly contain other candidate rows
+      // Keep leaf rows only
       const leafCandidates = rowCandidates.filter((c) => !rowCandidates.some((o) => o.el !== c.el && c.el.contains(o.el) && o.r.height >= 26));
-      leafCandidates.sort((a, b) => a.r.top - b.r.top);
 
-      for (const { el } of leafCandidates) {
+      // Helper: detect nearest section heading or ancestor semantic clue ("空间" vs "旁聊")
+      const findSectionHint = (el) => {
+        let cur = el;
+        for (let depth = 0; cur && cur !== document.body && depth < 6; depth++) {
+          const meta = [
+            cur.getAttribute('aria-label') || '',
+            cur.getAttribute('data-testid') || '',
+            typeof cur.className === 'string' ? cur.className : '',
+          ].join(' ');
+          if (/\b(?:spaces?|workspace|canvas|docs?)\b/i.test(meta)) return 'space';
+          if (/\b(?:side[-_]?chats?|threads?|conversations?)\b/i.test(meta)) return 'side_chat';
+
+          let sib = cur.previousElementSibling;
+          let sibSteps = 0;
+          while (sib && sibSteps < 4) {
+            const sr = sib.getBoundingClientRect();
+            if (sr.height > 0 && sr.height <= 48) {
+              const sTxt = cleanLine(sib.innerText || sib.getAttribute('aria-label') || '');
+              if (sTxt && sTxt.length <= 24) {
+                if (SPACE_HEADING_RE.test(sTxt)) return 'space';
+                if (SIDE_HEADING_RE.test(sTxt)) return 'side_chat';
+              }
+            }
+            sib = sib.previousElementSibling;
+            sibSteps++;
+          }
+          cur = cur.parentElement;
+        }
+        return '';
+      };
+
+      const parsedRows = [];
+      let mainRailLeft = null;
+      for (const { el, r, inDialogOrDrawer } of leafCandidates) {
         const { fullHref, pathname } = parseHref(el);
         const aria = cleanLine(el.getAttribute('aria-label') || el.getAttribute('title') || '');
         const textLines = (el.innerText || '').split(/\r?\n/).map(cleanLine).filter(Boolean);
@@ -2829,9 +2932,18 @@ enum MuseScripts {
           if (!newSideChatLabel) newSideChatLabel = title || aria;
           continue;
         }
+        if (NEW_SPACE_RE.test(title) || NEW_SPACE_RE.test(aria)) {
+          if (!newSpaceLabel) newSpaceLabel = title || aria;
+          continue;
+        }
         if (TRIGGER_OR_CHROME_RE.test(title)) continue;
-        if (NAV_SECTION_RE.test(title) && !/^(?:主聊|主对话)$/i.test(title)) continue;
-        if (/^\/(?:spaces|settings|inbox|mail|media|apps|tools|computer|profile|account)$/i.test(pathname)) continue;
+        if (FEED_RE.test(title) || /^\/(?:feed|activity|updates|discover)$/i.test(pathname)) {
+          if (mainRailLeft === null && r.left < 240) mainRailLeft = r.left;
+          addNavTab(title, fullHref, pathname, pathname === curPath, false);
+          continue;
+        }
+        if (/^\/(?:settings|inbox|mail|media|apps|tools|computer|profile|account)$/i.test(pathname)) continue;
+        if (NAV_SECTION_RE.test(title) && !MAIN_CHAT_RE.test(title)) continue;
 
         const isActive =
           el.getAttribute('aria-current') === 'page' ||
@@ -2841,30 +2953,113 @@ enum MuseScripts {
           (pathname && pathname === curPath && pathname !== '/');
         const hasUnread = Boolean(
           el.querySelector('[class*="unread" i], [class*="dot" i], [class*="badge" i], [data-unread="true"]') ||
-          /未读|unread/i.test(aria)
+          /未读|unread/i.test(aria + ' ' + preview)
         );
-        const key = (fullHref || (title + '|' + preview.slice(0, 24))).toLowerCase();
-        if (seenThreadKeys.has(key)) continue;
-        seenThreadKeys.add(key);
-        threads.push({
-          id: pathname || ('thread_' + threads.length),
-          title,
-          preview,
-          href: fullHref,
-          active: Boolean(isActive),
-          unread: Boolean(hasUnread),
-          isSideChat: pathname !== '/' && !/^(?:主聊|主对话|Main)/i.test(title),
+
+        let kind = '';
+        if (MAIN_CHAT_RE.test(title) || pathname === '/') {
+          kind = 'main';
+          if (r.left < 240) mainRailLeft = r.left;
+        } else if (/^\/(?:spaces?|canvas|docs?|notes?|boards?|workspaces?|projects?)(?:\/|$)/i.test(pathname)) {
+          kind = 'space';
+        } else if (/^\/(?:c|chat|chats|side|side-chat|sidechat|thread|threads|conversation|conversations|dm)\//i.test(pathname)) {
+          kind = 'side_chat';
+        } else if (/未读更新|unread/i.test(preview)) {
+          kind = 'side_chat';
+        } else {
+          kind = findSectionHint(el);
+        }
+        if (!kind) {
+          if (/空间/.test(title) || /^(?:点子|目标|备忘|待办|日程|Ideas|Goals|Notes|Tasks)$/i.test(title)) {
+            kind = 'space';
+          }
+        }
+
+        const colBucket = Math.round(r.left / 70);
+        parsedRows.push({
+          el,
+          r,
+          colBucket,
+          inDialogOrDrawer,
+          kind,
+          item: {
+            id: pathname || ('item_' + parsedRows.length),
+            title,
+            preview,
+            href: fullHref,
+            active: Boolean(isActive),
+            unread: Boolean(hasUnread),
+          },
         });
-        if (threads.length >= 40) break;
       }
+
+      // Column propagation:
+      // 1) Anything sitting in the same primary left-rail column as 主聊天/动态 (and not a popped-out overlay) is a Space!
+      // 2) Anything in a second column to the right (r.left > mainRailLeft + 56) or popped-out side-chat drawer is a Side Chat!
+      const colStats = new Map();
+      for (const row of parsedRows) {
+        if (row.kind !== 'space' && row.kind !== 'side_chat') continue;
+        const st = colStats.get(row.colBucket) || { space: 0, side_chat: 0 };
+        st[row.kind] += 1;
+        colStats.set(row.colBucket, st);
+      }
+      for (const row of parsedRows) {
+        if (row.kind) continue;
+        if (mainRailLeft !== null) {
+          if (Math.abs(row.r.left - mainRailLeft) <= 44 && !row.inDialogOrDrawer) {
+            row.kind = 'space';
+            continue;
+          }
+          if (row.r.left > mainRailLeft + 56) {
+            row.kind = 'side_chat';
+            continue;
+          }
+        }
+        const st = colStats.get(row.colBucket);
+        if (st && st.space > 0 && st.side_chat === 0) row.kind = 'space';
+        else if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
+        else row.kind = 'side_chat';
+      }
+
+      const sortRows = (arr) => arr.sort((a, b) => (a.colBucket !== b.colBucket ? a.colBucket - b.colBucket : a.r.top - b.r.top));
+
+      let mainChat = null;
+      const sideChats = [];
+      const spaces = [];
+      const seenSide = new Set();
+      const seenSpace = new Set();
+
+      for (const row of sortRows(parsedRows)) {
+        const key = (row.item.href || row.item.title).toLowerCase();
+        if (row.kind === 'main') {
+          if (!mainChat) mainChat = { ...row.item, isSideChat: false, kind: 'main' };
+        } else if (row.kind === 'space') {
+          if (seenSpace.has(key)) continue;
+          seenSpace.add(key);
+          spaces.push({ ...row.item, isSideChat: false, kind: 'space' });
+        } else {
+          if (seenSide.has(key)) continue;
+          seenSide.add(key);
+          sideChats.push({ ...row.item, isSideChat: true, kind: 'side_chat' });
+        }
+      }
+
+      const pureSideChats = sideChats.filter((c) => !seenSpace.has((c.href || c.title).toLowerCase()));
+      const threads = [];
+      if (mainChat) threads.push(mainChat);
+      threads.push(...pureSideChats);
 
       return JSON.stringify({
         ok: true,
         url: location.href,
         title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
-        threads,
+        mainChat,
+        threads: threads.slice(0, 40),
+        sideChats: pureSideChats.slice(0, 40),
+        spaces: spaces.slice(0, 40),
         navTabs: navTabs.slice(0, 12),
         newSideChatLabel,
+        newSpaceLabel,
       });
     } catch (err) {
       return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
@@ -3157,14 +3352,107 @@ enum MuseScripts {
         if (navTabs.length >= 10) break;
       }
 
-      const summaryText = (root.innerText || '')
+      const summaryParts = [];
+      const mainSummary = (root.innerText || '')
         .split(/\r?\n/)
         .map(clean)
         .filter((l) => l.length >= 2)
         .slice(0, 28)
-        .join('\n')
-        .slice(0, 1600);
+        .join('\n');
+      if (mainSummary) summaryParts.push(mainSummary);
 
+      // 5) Inspect visible iframes (Muse Spaces often render custom interactive mini-apps inside iframes!)
+      let hasIframe = false;
+      let hasCrossOriginIframe = false;
+      let primaryIframeRect = null;
+      const winW = window.innerWidth || 1000;
+      const iframes = Array.from(document.querySelectorAll('iframe')).filter((f) => isVis(f, 180, 140));
+      for (const f of iframes) {
+        hasIframe = true;
+        const fr = f.getBoundingClientRect();
+        if (!primaryIframeRect || (fr.width * fr.height > primaryIframeRect.w * primaryIframeRect.h)) {
+          primaryIframeRect = {
+            x: Math.max(0, Math.round(fr.left)),
+            y: Math.max(0, Math.round(fr.top)),
+            w: Math.max(100, Math.round(Math.min(winW - Math.max(0, fr.left), fr.width))),
+            h: Math.max(100, Math.round(Math.min(winH - Math.max(0, fr.top), fr.height))),
+          };
+        }
+        try {
+          const doc = f.contentDocument;
+          if (!doc || !doc.body) {
+            hasCrossOriginIframe = true;
+            continue;
+          }
+          const iText = (doc.body.innerText || '')
+            .split(/\r?\n/)
+            .map(clean)
+            .filter((l) => l.length >= 2)
+            .slice(0, 28)
+            .join('\n');
+          if (iText) summaryParts.push(iText);
+          if (items.length < 24) {
+            for (const el of doc.querySelectorAll('a[href], button, [role="button"], [role="listitem"], article, li, h2, h3')) {
+              const r = el.getBoundingClientRect();
+              if (r.width < 36 || r.height < 20 || r.height > 240) continue;
+              const lines = (el.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
+              if (!lines.length) continue;
+              const title = lines[0].slice(0, 80);
+              if (title.length < 2) continue;
+              const subtitle = lines.slice(1, 4).join(' · ').slice(0, 160);
+              const key = ('iframe|' + title).toLowerCase();
+              if (seen.has(key)) continue;
+              seen.add(key);
+              items.push({ title, subtitle, href: '', isToggle: false, checked: false });
+              if (items.length >= 32) break;
+            }
+          }
+        } catch (_) {
+          hasCrossOriginIframe = true;
+        }
+      }
+
+      // Compute clean Space content cropRect (excludes desktop left sidebar rail so phone view is full-bleed)
+      let cropRect = { x: 0, y: 0, w: Math.round(winW), h: Math.round(winH) };
+      if (activeDialog) {
+        const dr = activeDialog.getBoundingClientRect();
+        if (dr.width >= 240 && dr.height >= 200) {
+          cropRect = {
+            x: Math.max(0, Math.round(dr.left)),
+            y: Math.max(0, Math.round(dr.top)),
+            w: Math.max(200, Math.round(Math.min(winW - Math.max(0, dr.left), dr.width))),
+            h: Math.max(200, Math.round(Math.min(winH - Math.max(0, dr.top), dr.height))),
+          };
+        }
+      } else {
+        const mainEl = document.querySelector('main, [role="main"]');
+        const mr = mainEl && isVis(mainEl, 240, 200) ? mainEl.getBoundingClientRect() : null;
+        if (mr && mr.width >= winW * 0.42 && mr.height >= winH * 0.45) {
+          cropRect = {
+            x: Math.max(0, Math.round(mr.left)),
+            y: Math.max(0, Math.round(mr.top)),
+            w: Math.max(200, Math.round(Math.min(winW - Math.max(0, mr.left), mr.width))),
+            h: Math.max(200, Math.round(Math.min(winH - Math.max(0, mr.top), mr.height))),
+          };
+        } else if (primaryIframeRect && primaryIframeRect.w >= winW * 0.38 && primaryIframeRect.h >= winH * 0.38) {
+          cropRect = primaryIframeRect;
+        } else {
+          // Detect visible left sidebar width and crop to the right of it
+          let sideRight = 0;
+          for (const el of document.querySelectorAll('aside, nav, [role="navigation"]')) {
+            if (!isVis(el, 48, 220)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.left <= 24 && r.right >= 52 && r.right <= winW * 0.36 && r.height >= winH * 0.55) {
+              sideRight = Math.max(sideRight, Math.round(r.right));
+            }
+          }
+          if (sideRight > 0 && winW - sideRight >= 300) {
+            cropRect = { x: sideRight, y: 0, w: Math.round(winW - sideRight), h: Math.round(winH) };
+          }
+        }
+      }
+
+      const summaryText = summaryParts.join('\n\n').slice(0, 1800);
       const headingEl = activeDialog ? activeDialog.querySelector('h1, h2, h3') : document.querySelector('main h1, main h2');
       const viewTitle = clean((headingEl && headingEl.innerText) || document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse';
 
@@ -3178,10 +3466,119 @@ enum MuseScripts {
         actions,
         navTabs,
         summaryText,
+        hasIframe,
+        hasCrossOriginIframe,
+        cropRect,
+        viewport: { w: Math.round(winW), h: Math.round(winH) },
       });
     } catch (err) {
       return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
     }
   })();
   """#
+
+  static func buildRelayTapPointJs(x: Double, y: Double) -> String {
+    return """
+    (() => {
+      try {
+        const vx = \(x);
+        const vy = \(y);
+        const hit = document.elementFromPoint(vx, vy);
+        if (!hit) return JSON.stringify({ ok: false, error: 'Tap position is outside the page bounds' });
+        if (hit.tagName === 'IFRAME') {
+          try {
+            const ir = hit.getBoundingClientRect();
+            const doc = hit.contentDocument;
+            if (doc) {
+              const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top);
+              if (inner) {
+                const target = inner.closest('a, button, [role="button"], [role="tab"], input, label, [tabindex]') || inner;
+                target.click();
+                return JSON.stringify({ ok: true, method: 'iframe_dom_click', tag: target.tagName });
+              }
+            }
+          } catch (_) {}
+          return JSON.stringify({ ok: true, hitCrossOriginIframe: true, x: vx, y: vy });
+        }
+        const target = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, label, [tabindex]') || hit;
+        const opts = { bubbles: true, cancelable: true, view: window, clientX: vx, clientY: vy };
+        try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+        try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+        try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
+        try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+        if (typeof target.focus === 'function') { try { target.focus(); } catch (_) {} }
+        if (typeof target.click === 'function') target.click();
+        return JSON.stringify({ ok: true, method: 'dom_click', tag: target.tagName });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """
+  }
+
+  static func buildRelayScrollSpaceJs(x: Double, y: Double, deltaY: Double) -> String {
+    return """
+    (() => {
+      try {
+        const vx = \(x);
+        const vy = \(y);
+        const dy = \(deltaY);
+        const scrollNearest = (startEl, win) => {
+          let cur = startEl;
+          while (cur && cur !== win.document.documentElement) {
+            try {
+              const st = win.getComputedStyle(cur);
+              if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 24) {
+                const before = cur.scrollTop;
+                cur.scrollBy({ top: dy, behavior: 'instant' });
+                if (Math.abs(cur.scrollTop - before) > 2) return true;
+              }
+            } catch (_) {}
+            cur = cur.parentElement;
+          }
+          const se = win.document.scrollingElement || win.document.documentElement;
+          if (se && se.scrollHeight > se.clientHeight + 16) {
+            const before = se.scrollTop;
+            win.scrollBy(0, dy);
+            return Math.abs(se.scrollTop - before) > 2;
+          }
+          return false;
+        };
+        const hit = document.elementFromPoint(vx, vy);
+        if (hit && hit.tagName === 'IFRAME') {
+          try {
+            const ir = hit.getBoundingClientRect();
+            const doc = hit.contentDocument;
+            const iWin = hit.contentWindow;
+            if (doc && iWin) {
+              const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top) || doc.body;
+              scrollNearest(inner, iWin);
+              return JSON.stringify({ ok: true, method: 'iframe_scroll' });
+            }
+          } catch (_) {}
+          return JSON.stringify({ ok: true, hitCrossOriginIframe: true, x: vx, y: vy, deltaY: dy });
+        }
+        const ok = scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
+        if (!ok) {
+          // Fallback: find tallest scrollable container inside main/right pane
+          const scrollers = Array.from(document.querySelectorAll('main, [role="main"], div, section'))
+            .filter((el) => {
+              const r = el.getBoundingClientRect();
+              if (r.width < 240 || r.height < 220) return false;
+              try {
+                const st = getComputedStyle(el);
+                return /(auto|scroll|overlay)/.test(st.overflowY || '') && el.scrollHeight > el.clientHeight + 40;
+              } catch (_) { return false; }
+            })
+            .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
+          if (scrollers[0]) scrollers[0].scrollBy({ top: dy, behavior: 'instant' });
+          else window.scrollBy(0, dy);
+        }
+        return JSON.stringify({ ok: true, method: 'dom_scroll' });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """
+  }
 }
