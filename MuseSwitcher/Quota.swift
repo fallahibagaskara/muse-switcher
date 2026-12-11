@@ -70,6 +70,16 @@ final class QuotaService: ObservableObject {
     /// loop.
     private var lastSuccessfulReadAt: [UUID: Date] = [:]
 
+    /// Accounts deleted this session. A quota read can still be in flight
+    /// when its account is deleted — the task retains the discarded web
+    /// view, and the in-page detail survives stopLoading and the data
+    /// store purge — so without this tombstone that read would publish a
+    /// fresh snapshot and write it back into the disk cache moments after
+    /// forget(accountIDs:) cleared it. Account UUIDs are never reused,
+    /// so an ID here can never block a real account; the set only ever
+    /// holds this session's deletions.
+    private var forgottenAccountIDs: Set<UUID> = []
+
     private let cacheURL: URL
 
     private init() {
@@ -95,6 +105,7 @@ final class QuotaService: ObservableObject {
     /// Failure — page not loaded, not logged in, backend changed, JS error —
     /// leaves any previous snapshot untouched.
     func refresh(accountID: UUID, webView: WKWebView, force: Bool = false) {
+        guard !forgottenAccountIDs.contains(accountID) else { return }
         guard !refreshing.contains(accountID) else { return }
         if !force, snapshots[accountID] != nil,
            let last = lastSuccessfulReadAt[accountID],
@@ -132,7 +143,12 @@ final class QuotaService: ObservableObject {
             if !inflight { break }
         }
 
+        // The forgotten check sits after the last await, in the same
+        // main-actor stretch as publishing below: if the account was
+        // deleted while this read was in flight, nothing is published
+        // or re-cached for it.
         guard let raw = (try? await webView.evaluateJavaScript(Self.readDetailJs)) as? String,
+              !forgottenAccountIDs.contains(accountID),
               let data = raw.data(using: .utf8),
               let result = try? JSONDecoder().decode(ReadResult.self, from: data),
               let snapshot = result.snapshot else {
@@ -168,11 +184,32 @@ final class QuotaService: ObservableObject {
     })();
     """
 
+    // MARK: - Deletion
+
+    /// Drops everything held for deleted accounts — snapshot, refreshing
+    /// flag, throttle stamp — and rewrites the disk cache once, however
+    /// many accounts went away. The IDs are tombstoned for the rest of
+    /// the session (see forgottenAccountIDs), so a read still in flight
+    /// for one of them cannot bring its snapshot back; that task's own
+    /// `defer` removing the refreshing flag afterwards is a no-op.
+    /// Called by AccountStore.removeAccounts, the only delete path.
+    func forget(accountIDs: Set<UUID>) {
+        guard !accountIDs.isEmpty else { return }
+        forgottenAccountIDs.formUnion(accountIDs)
+        for id in accountIDs {
+            snapshots.removeValue(forKey: id)
+            lastSuccessfulReadAt.removeValue(forKey: id)
+        }
+        refreshing.subtract(accountIDs)
+        saveCache()
+    }
+
     // MARK: - Disk cache
 
     /// `[account UUID string: snapshot]` in Application Support, so the
     /// dashboard shows the last known quota immediately at launch instead
-    /// of blanks. Entries for deleted accounts are simply never looked up.
+    /// of blanks. Deleting an account removes its entry (forget above);
+    /// an entry left by a build from before that is simply never looked up.
     private func loadCache() {
         guard let data = try? Data(contentsOf: cacheURL),
               let decoded = try? JSONDecoder().decode([String: QuotaSnapshot].self, from: data) else { return }

@@ -50,14 +50,47 @@ final class AccountStore: ObservableObject {
     }
 
     func removeAccount(id: UUID) {
-        // Wipe the account's persistent website data store too, not just
-        // its accounts.json row — otherwise the login outlives the account.
-        WebViewManager.shared.purgeAccountData(for: id)
-        accounts.removeAll { $0.id == id }
-        if selection == .account(id) {
-            selection = .dashboard
+        removeAccounts(ids: [id])
+    }
+
+    /// Deletes several accounts in one pass — the only delete path, so a
+    /// single delete and Manage accounts' Select mode can never drift.
+    /// IDs that no longer exist are ignored.
+    ///
+    /// The order matters, even though everything here is synchronous on
+    /// the main actor (so no async completion can interleave with it):
+    ///
+    /// 1. If the open account is going away, selection returns to the
+    ///    dashboard first — through selectDashboard(), so the persisted
+    ///    selection key is cleared too, not left pointing at a dead UUID.
+    /// 2. The rows leave `accounts` and accounts.json is written once.
+    ///    From here on a cookie save that was already in flight cannot
+    ///    write anything back: updateCookies (and recordOpened) guard on
+    ///    the account still existing.
+    /// 3. Each account's live web view is discarded and its persistent
+    ///    website data store purged — otherwise the login outlives the
+    ///    account. Discarding also cancels any debounced cookie save.
+    /// 4. Quota snapshots / refreshing state are forgotten and the disk
+    ///    cache rewritten once; QuotaService tombstones the IDs, so a
+    ///    quota read still in flight in a discarded web view cannot
+    ///    publish (and re-cache) a snapshot for a deleted account.
+    ///
+    /// Account UUIDs are never reused, so nothing can inherit what a
+    /// deleted account left behind.
+    func removeAccounts(ids: Set<UUID>) {
+        let existing = Set(accounts.map { $0.id })
+        let doomed = ids.intersection(existing)
+        guard !doomed.isEmpty else { return }
+
+        if case let .account(selectedID) = selection, doomed.contains(selectedID) {
+            selectDashboard()
         }
+        accounts.removeAll { doomed.contains($0.id) }
         save()
+        for id in doomed {
+            WebViewManager.shared.purgeAccountData(for: id)
+        }
+        QuotaService.shared.forget(accountIDs: doomed)
     }
 
     func renameAccount(id: UUID, newName: String) {

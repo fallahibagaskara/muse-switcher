@@ -102,9 +102,26 @@ final class WebViewManager: ObservableObject {
     func discardWebView(for accountID: UUID) {
         saveTasks[accountID]?.cancel()
         saveTasks.removeValue(forKey: accountID)
-        webViews[accountID]?.stopLoading()
-        webViews.removeValue(forKey: accountID)
+        // Leave the registry first: every async callback (cookie seeding,
+        // navigation finished, the delayed quota retry, a cookie save
+        // already in flight) checks identity against it and turns into a
+        // no-op from here on.
+        let webView = webViews.removeValue(forKey: accountID)
         readyAccountIDs.remove(accountID)
+        guard let webView = webView else { return }
+        webView.stopLoading()
+        // Unload the page, not just stop it. Something else may still
+        // retain this web view for a while (ContentView keeps the last
+        // opened one so reopening is instant, a quota read in flight
+        // captures it), and a merely-stopped muse.ai page keeps its JS,
+        // timers and session alive in memory — able to write cookies or
+        // local storage back into a data store that purgeAccountData is
+        // about to wipe, and to answer quota reads for a deleted account.
+        // about:blank tears the page down; its navigation-finished
+        // callback finds no registry entry and does nothing.
+        if let blank = URL(string: "about:blank") {
+            webView.load(URLRequest(url: blank))
+        }
     }
 
     /// Deletes everything the account left on disk: cookies, local storage,
@@ -192,6 +209,16 @@ final class WebViewManager: ObservableObject {
         }
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
             Task { @MainActor in
+                // Deleted or discarded while the read was in flight: drop
+                // the result instead of mirroring it. AccountStore
+                // .updateCookies already refuses unknown accounts, so
+                // this is the second lock on the same door — a save that
+                // started before a delete can never write the account
+                // back into accounts.json.
+                guard self.webViews[accountID] === webView else {
+                    completion()
+                    return
+                }
                 // Sorted, because getAllCookies order is not stable and an
                 // unsorted mirror would look "changed" on every page load.
                 let stored = cookies.map(CookieSync.storedCookie(from:)).sorted {

@@ -22,6 +22,7 @@ struct DashboardView: View {
     @State private var showAlert = false
     @State private var pendingDeletion: MuseAccount?
     @State private var showDeleteConfirmation = false
+    @State private var showGroupChats = false
 
     var body: some View {
         ScrollView {
@@ -30,6 +31,7 @@ struct DashboardView: View {
                     emptyState
                 } else {
                     summaryCard
+                    groupChatsCard
                     accountsSection
                 }
                 backupSection
@@ -66,6 +68,9 @@ struct DashboardView: View {
                 ShareSheet(items: [url])
             }
         }
+        .fullScreenCover(isPresented: $showGroupChats) {
+            GroupChatsView()
+        }
         .alert("Import backup", isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -82,7 +87,7 @@ struct DashboardView: View {
                 pendingDeletion = nil
             }
         } message: {
-            Text("The account and its saved session cookies are removed from this iPhone. This cannot be undone.")
+            Text("The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone.")
         }
     }
 
@@ -218,6 +223,50 @@ struct DashboardView: View {
                 QuotaService.shared.refresh(accountID: id, webView: webView, force: true)
             }
         }
+    }
+
+    // MARK: - Group chats
+
+    private var groupChatsCard: some View {
+        Button {
+            showGroupChats = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "person.3.sequence.fill")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AppTheme.heroGradient))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Group Chats")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text(store.accounts.count >= 2
+                         ? "Ask 2–4 accounts the same thing and compare their replies."
+                         : "Add at least one more account to ask several at once.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .appCard()
+            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(store.accounts.count < 2)
+        .opacity(store.accounts.count >= 2 ? 1 : 0.65)
+        .accessibilityLabel("Group Chats")
+        .accessibilityHint(store.accounts.count >= 2
+                           ? "Ask two to four accounts the same thing"
+                           : "Needs at least two accounts")
     }
 
     // MARK: - Accounts
@@ -529,9 +578,11 @@ private enum DashboardSheet: Identifiable {
     }
 }
 
-/// Deletes an account. The store purges the account's web view and on-disk
-/// session data as part of removal, so this is the single delete path shared
-/// by the dashboard card menu and the manage page — the two can never drift.
+/// Deletes an account. The store purges the account's web view, on-disk
+/// session data and quota as part of removal, so this is the single delete
+/// path shared by the dashboard card menu and the manage page (whose
+/// Select mode calls the same store pass with the whole set) — they can
+/// never drift.
 @MainActor
 func deleteMuseAccount(_ account: MuseAccount, from store: AccountStore) {
     store.removeAccount(id: account.id)
@@ -539,76 +590,177 @@ func deleteMuseAccount(_ account: MuseAccount, from store: AccountStore) {
 
 // MARK: - Manage accounts
 
-/// Where reorder lives now that the dashboard is cards instead of a List:
-/// a dedicated page with the native drag handles (Edit), plus rename and
-/// delete with confirmation per account. Delete is deliberately NOT the
-/// List's swipe-to-delete, so it always asks first.
+/// Where reorder lives now that the dashboard is cards instead of a List,
+/// plus rename, delete with confirmation per account, and a Select mode
+/// for deleting several accounts at once.
+///
+/// The three modes are deliberately kept apart so their gestures can never
+/// be confused:
+///
+/// - Normal: each row's menu renames or deletes that one account. Delete
+///   is deliberately NOT the List's swipe-to-delete, so it always asks
+///   first.
+/// - Edit: the native drag handles reorder accounts. Select and Done step
+///   aside while editing, so there is only ever one "Done" on screen.
+/// - Select: no drag handles, no row menus, and the list carries no
+///   onMove at all (so a long press cannot lift a row either) — tapping a
+///   row only checks or unchecks it. Select All / Deselect All follows
+///   the list as it is right now, a bottom bar counts the selection and
+///   holds Delete (n), and Cancel leaves the mode with the selection
+///   cleared. Cancelling the confirmation itself keeps the selection, so
+///   it can still be adjusted — same as Mail or Photos.
 struct ManageAccountsView: View {
     @EnvironmentObject private var store: AccountStore
     @Environment(\.dismiss) private var dismiss
     @State private var renameTarget: MuseAccount?
-    @State private var pendingDeletion: MuseAccount?
+    @State private var deletionRequest: DeletionRequest?
     @State private var showDeleteConfirmation = false
+    /// Owned here instead of read from the environment, so entering Select
+    /// mode can always switch editing off first, whatever the navigation
+    /// stack does with its own edit mode.
+    @State private var editMode: EditMode = .inactive
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<UUID> = []
+
+    /// One confirmation dialog for both delete shapes. Two stacked
+    /// confirmationDialog modifiers have the same flaky history as stacked
+    /// sheets, and the selected accounts are snapshotted when Delete is
+    /// tapped, so the dialog always names exactly what it will delete.
+    private enum DeletionRequest {
+        case single(MuseAccount)
+        case selected([MuseAccount])
+    }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    ForEach(store.accounts) { account in
-                        accountRow(account)
-                    }
-                    .onMove(perform: store.moveAccounts)
-                } header: {
-                    Text("Accounts")
-                } footer: {
-                    Text("Tap Edit, then drag the handles to change the order accounts appear in on the dashboard and in the switcher.")
+            Group {
+                if store.accounts.isEmpty {
+                    emptyState
+                } else {
+                    accountList
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Manage accounts")
+            .navigationTitle(isSelecting ? "Select accounts" : "Manage accounts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    EditButton()
+                    if isSelecting {
+                        Button(allSelected ? "Deselect All" : "Select All") {
+                            toggleSelectAll()
+                        }
+                        .disabled(store.accounts.isEmpty)
+                    } else if !store.accounts.isEmpty {
+                        Button(isEditing ? "Done" : "Edit") {
+                            withAnimation {
+                                editMode = isEditing ? .inactive : .active
+                            }
+                        }
+                        .font(.body.weight(isEditing ? .semibold : .regular))
+                        .accessibilityHint(isEditing ? "Stops reordering" : "Shows drag handles to reorder accounts")
+                    }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if isSelecting {
+                        Button("Cancel") { endSelecting() }
+                    } else if !isEditing {
+                        if !store.accounts.isEmpty {
+                            Button("Select") { beginSelecting() }
+                                .accessibilityHint("Select several accounts to delete at once")
+                        }
+                        Button("Done") { dismiss() }
+                            .font(.body.weight(.semibold))
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting && !store.accounts.isEmpty {
+                    deleteBar
                 }
             }
             .sheet(item: $renameTarget) { account in
                 RenameAccountView(account: account)
             }
-            .confirmationDialog("Delete account?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
-                if let account = pendingDeletion {
-                    Button("Delete \(account.name)", role: .destructive) {
-                        deleteMuseAccount(account, from: store)
-                        pendingDeletion = nil
+            .confirmationDialog(Text(deletionDialogTitle), isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
+                if let request = deletionRequest {
+                    Button(deletionButtonTitle(for: request), role: .destructive) {
+                        performDeletion(request)
                     }
                 }
                 Button("Cancel", role: .cancel) {
-                    pendingDeletion = nil
+                    deletionRequest = nil
                 }
             } message: {
-                Text("The account and its saved session cookies are removed from this iPhone. This cannot be undone.")
+                Text(deletionDialogMessage)
+            }
+            .onChange(of: store.accounts) { _, accounts in
+                // An account that leaves the list by any path leaves the
+                // selection too, and an emptied list has nothing to select
+                // or reorder.
+                selectedIDs.formIntersection(Set(accounts.map { $0.id }))
+                if accounts.isEmpty {
+                    isSelecting = false
+                    editMode = .inactive
+                }
             }
         }
+    }
+
+    // MARK: - List
+
+    private var accountList: some View {
+        List {
+            Section {
+                if isSelecting {
+                    // No onMove here on purpose: in Select mode a row can
+                    // only be checked or unchecked, never dragged.
+                    ForEach(store.accounts) { account in
+                        selectableRow(account)
+                    }
+                } else {
+                    ForEach(store.accounts) { account in
+                        accountRow(account)
+                    }
+                    .onMove(perform: store.moveAccounts)
+                }
+            } header: {
+                Text("Accounts")
+            } footer: {
+                Text(footerText)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .environment(\.editMode, $editMode)
+    }
+
+    private var footerText: String {
+        if isSelecting {
+            return "Tap accounts to select them, then Delete. Select All picks every account in this list."
+        }
+        return "Tap Edit, then drag the handles to change the order accounts appear in on the dashboard and in the switcher. Tap Select to delete several accounts at once."
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "person.crop.circle.badge.xmark")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("No accounts")
+                .font(.headline)
+            Text("There are no accounts on this iPhone. Tap Done and add one from the dashboard.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private func accountRow(_ account: MuseAccount) -> some View {
         HStack(spacing: 12) {
             AccountAvatar(account: account, size: 40)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(account.name)
-                    .font(.body.weight(.semibold))
-                    .lineLimit(1)
-                Text(account.email ?? (account.isLoggedIn ? "Logged in" : "Not logged in"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text("\(account.cookieCount) cookies")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            accountText(account)
             Spacer(minLength: 8)
             Menu {
                 Button {
@@ -618,8 +770,7 @@ struct ManageAccountsView: View {
                 }
                 Divider()
                 Button(role: .destructive) {
-                    pendingDeletion = account
-                    showDeleteConfirmation = true
+                    requestDeletion(.single(account))
                 } label: {
                     Label("Delete account", systemImage: "trash")
                 }
@@ -632,6 +783,215 @@ struct ManageAccountsView: View {
         }
         .padding(.vertical, 2)
     }
+
+    private func selectableRow(_ account: MuseAccount) -> some View {
+        let isSelected = selectedIDs.contains(account.id)
+        return Button {
+            toggleSelection(of: account)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? Color.indigo : Color(uiColor: .tertiaryLabel))
+                    .accessibilityHidden(true)
+                AccountAvatar(account: account, size: 40)
+                accountText(account)
+                Spacer(minLength: 8)
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(
+            isSelected
+                ? Color.indigo.opacity(0.10)
+                : Color(uiColor: .secondarySystemGroupedBackground)
+        )
+        .accessibilityLabel("\(account.name), \(subtitle(for: account))")
+        .accessibilityValue(isSelected ? "Selected" : "Not selected")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint(isSelected ? "Tap to deselect" : "Tap to select for deletion")
+    }
+
+    private func accountText(_ account: MuseAccount) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(account.name)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(subtitle(for: account))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text("\(account.cookieCount) cookies")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func subtitle(for account: MuseAccount) -> String {
+        account.email ?? (account.isLoggedIn ? "Logged in" : "Not logged in")
+    }
+
+    // MARK: - Select mode
+
+    private var isEditing: Bool { editMode == .active }
+
+    /// The checked accounts in list order — never raw selectedIDs, so a
+    /// stale ID could not inflate the count or sneak into a confirmation
+    /// even if the onChange pruning somehow missed it.
+    private var selectedAccounts: [MuseAccount] {
+        store.accounts.filter { selectedIDs.contains($0.id) }
+    }
+
+    private var allSelected: Bool {
+        !store.accounts.isEmpty && selectedAccounts.count == store.accounts.count
+    }
+
+    private var deleteBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                Text(selectedCountText)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer(minLength: 8)
+                Button(role: .destructive) {
+                    let accounts = selectedAccounts
+                    if !accounts.isEmpty {
+                        requestDeletion(.selected(accounts))
+                    }
+                } label: {
+                    Label("Delete (\(selectedAccounts.count))", systemImage: "trash")
+                        .font(.body.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(selectedAccounts.isEmpty)
+                .accessibilityLabel(selectedAccounts.isEmpty
+                    ? "Delete, nothing selected"
+                    : "Delete \(selectedAccounts.count) selected accounts")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .background(.regularMaterial)
+    }
+
+    private var selectedCountText: String {
+        let count = selectedAccounts.count
+        if count == 0 { return "None selected" }
+        return "\(count) of \(store.accounts.count) selected"
+    }
+
+    private func beginSelecting() {
+        editMode = .inactive
+        selectedIDs = []
+        isSelecting = true
+    }
+
+    private func endSelecting() {
+        selectedIDs = []
+        isSelecting = false
+    }
+
+    private func toggleSelection(of account: MuseAccount) {
+        if selectedIDs.contains(account.id) {
+            selectedIDs.remove(account.id)
+        } else {
+            selectedIDs.insert(account.id)
+        }
+    }
+
+    private func toggleSelectAll() {
+        if allSelected {
+            selectedIDs = []
+        } else {
+            selectedIDs = Set(store.accounts.map { $0.id })
+        }
+    }
+
+    // MARK: - Deletion
+
+    private func requestDeletion(_ request: DeletionRequest) {
+        deletionRequest = request
+        showDeleteConfirmation = true
+    }
+
+    private func performDeletion(_ request: DeletionRequest) {
+        deletionRequest = nil
+        switch request {
+        case .single(let account):
+            deleteMuseAccount(account, from: store)
+        case .selected(let accounts):
+            // One store pass for the whole set: selection back to the
+            // dashboard if the open account is among them, accounts.json
+            // written once, every web view discarded and data store
+            // purged, quota forgotten. Then leave Select mode with an
+            // empty selection, whether accounts remain or not.
+            store.removeAccounts(ids: Set(accounts.map { $0.id }))
+            endSelecting()
+        }
+    }
+
+    private var deletionDialogTitle: String {
+        guard let request = deletionRequest else { return "Delete account?" }
+        switch request {
+        case .single:
+            return "Delete account?"
+        case .selected(let accounts):
+            return accounts.count == 1
+                ? "Delete 1 account?"
+                : "Delete \(accounts.count) accounts?"
+        }
+    }
+
+    private func deletionButtonTitle(for request: DeletionRequest) -> String {
+        switch request {
+        case .single(let account):
+            return "Delete \(account.name)"
+        case .selected(let accounts):
+            return accounts.count == 1
+                ? "Delete 1 account"
+                : "Delete \(accounts.count) accounts"
+        }
+    }
+
+    private var deletionDialogMessage: String {
+        guard let request = deletionRequest else { return "" }
+        switch request {
+        case .single:
+            return "The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone."
+        case .selected(let accounts):
+            return selectedDeletionMessage(names: accounts.map { $0.name })
+        }
+    }
+}
+
+/// "A", "A and B", "A, B, and C" up to five names; past that the first
+/// five plus "and N more", so a confirmation for a long list stays
+/// readable instead of becoming a wall of names.
+private func accountNamesSummary(_ names: [String]) -> String {
+    if names.isEmpty { return "" }
+    if names.count > 5 {
+        let shown = Array(names.prefix(5))
+        return shown.joined(separator: ", ") + " and \(names.count - 5) more"
+    }
+    if names.count == 1 { return names[0] }
+    if names.count == 2 { return names[0] + " and " + names[1] }
+    let head = Array(names.dropLast())
+    return head.joined(separator: ", ") + ", and " + (names.last ?? "")
+}
+
+/// Confirmation body for a Select-mode delete: who is going away, by name,
+/// and that there is no undo. Names arrive in list order.
+private func selectedDeletionMessage(names: [String]) -> String {
+    let summary = accountNamesSummary(names)
+    if names.count == 1 {
+        return "\(summary) and its saved session cookies and quota are removed from this iPhone. This cannot be undone."
+    }
+    return "\(summary) — these \(names.count) accounts, their saved session cookies and quota are removed from this iPhone. This cannot be undone."
 }
 
 // MARK: - Rename

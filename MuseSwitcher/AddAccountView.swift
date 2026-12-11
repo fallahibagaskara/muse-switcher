@@ -14,6 +14,7 @@ struct AddAccountView: View {
     @State private var email = ""
     @State private var importText = ""
     @State private var showImporter = false
+    @State private var showCookieTutorial = false
     @State private var errorMessage: String?
     @State private var showError = false
 
@@ -66,6 +67,9 @@ struct AddAccountView: View {
             }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
                 importFile(result: result)
+            }
+            .sheet(isPresented: $showCookieTutorial) {
+                CookieTutorialView()
             }
             .alert("Could not import", isPresented: $showError) {
                 Button("OK", role: .cancel) {}
@@ -127,6 +131,36 @@ struct AddAccountView: View {
 
     @ViewBuilder
     private var importSections: some View {
+        Section {
+            Button {
+                showCookieTutorial = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "questionmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(Color.indigo)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("How do I get my cookies?")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("Step by step, in plain words — from Muse Switcher on your Mac or from your browser. Ada ringkasan Bahasa Indonesia juga.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens a step-by-step cookie tutorial")
+        }
         Section {
             TextEditor(text: $importText)
                 .frame(minHeight: 140)
