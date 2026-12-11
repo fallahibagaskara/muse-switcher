@@ -1,11 +1,11 @@
-# Muse Switcher — Native macOS & Windows Multi-Account Client for Meta Muse (`muse.ai`)
+# Muse Switcher — Native macOS, Windows & iOS Multi-Account Client for Meta Muse (`muse.ai`)
 
 > **Fork notice:** This is a fork of [lucaisgrowing/muse-switcher](https://github.com/lucaisgrowing/muse-switcher), MIT licensed. It is an **English-first, macOS-focused** fork: the UI strings are translated from Chinese to English, a dashboard home view and plain export-all-cookies / import-backup are added, and macOS builds run via GitHub Actions. The original repository and its authors are credited in full; see [`LICENSE`](./LICENSE). The upstream project remains the source of the Windows client, Phone Link / Muse Relay, and most features documented below.
 
 <p align="left">
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
-  <a href="https://github.com/fallahibagaskara/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe)</a> ·
+  <a href="https://github.com/fallahibagaskara/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe / iOS .ipa)</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
@@ -20,6 +20,26 @@
 **Muse Switcher** (`muse-switcher`) is an ultra-light (**~3.4 MB on macOS / ~4 MB Windows installer**, zero Electron / Chromium bloat) native desktop client for **Meta Muse ([muse.ai](https://muse.ai))** built around two flagship workflows:
 1. **Native Desktop Multi-Account Workstation**: OS-level isolated containers on **macOS 14+ (Swift 6 + AppKit + WebKit)** and **Windows 10/11 (Rust + Tauri v2 + Edge WebView2)** with per-account proxies, live quota tracking, one-click cross-account handoff, multi-account group chats, `SKILL.md` workflows, and cross-platform encrypted `.musebackup` / WebDAV sync.
 2. **Mobile Companion (`Muse Relay`)**: Pair your iPhone or Android in 3 seconds via offline QR code to carry every desktop Muse account in your pocket — sync real `muse.ai` chat history, switch accounts one-handed via an iOS-style bottom sheet, connect directly over LAN/Tailscale or remotely over 4G/5G using your own free **AES-256-GCM end-to-end encrypted** Cloudflare Worker relay, complete with a built-in 3-step self-check and deployment troubleshooter.
+
+
+## iOS App (`ios/`)
+
+The same Muse Switcher, native on iPhone: the **real desktop muse.ai UI**
+(Spaces, Library, checking Muse's work) in a SwiftUI shell, one isolated
+persistent login per account, dashboard with quota bars (free plan and
+additional token), cookie import with a built-in tutorial, and group chats at
+desktop parity — persistent groups, `@all` / `@member` mentions,
+Parallel/Review/A2A, roles, shared context, and `@Muse` auto-select. Plain
+cookies backups use the identical format as the desktop app, so accounts move
+between Mac and iPhone.
+
+Not on the App Store. Every release here ships an **unsigned `.ipa`** next to
+the macOS and Windows builds: no Mac needed, sign and install it from Windows
+with your own free Apple ID — beginner guide in English and Bahasa Indonesia:
+**[ios/docs/INSTALL-WITHOUT-MAC.md](ios/docs/INSTALL-WITHOUT-MAC.md)**. With a
+Mac, open `ios/MuseSwitcher.xcodeproj` in Xcode and run it to your iPhone;
+details in **[ios/README.md](ios/README.md)**. Version numbers are shared
+across platforms from v1.7.4 on (the iOS app was v1.3.0 in its old repo).
 
 ---
 

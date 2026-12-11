@@ -19,8 +19,11 @@ never logs you out of the others.
 - **Dashboard home** — account cards with login status and quota bars (free
   plan and additional token, read the same way as the desktop app), plus the
   account with the most quota left up top.
-- **Group chats** — send one prompt to 2–4 accounts, compare their answers
-  side by side, continue in any account, with history.
+- **Group chats at desktop parity** — persistent groups with as many members
+  as you have accounts, `@all` / `@member` mentions with a picker,
+  Parallel/Review/A2A modes, roles, shared context, skills, and `@Muse`
+  auto-select by remaining quota. iOS runs up to 3 accounts at once; the rest
+  queue visibly and still answer.
 - **Add accounts** — log in inside the app, or import cookies (JSON array,
   Netscape cookies.txt, or a raw `Cookie:` header, e.g. from the Cookie Editor
   extension on your Mac).
@@ -34,7 +37,7 @@ never logs you out of the others.
 
 No Mac? Every release also ships an **unsigned `.ipa`**, built by GitHub
 Actions. Download it from
-[Releases](https://github.com/fallahibagaskara/muse-switcher-ios/releases),
+[Releases](https://github.com/fallahibagaskara/muse-switcher/releases),
 sign and install it from a Windows PC with Sideloadly or AltStore using your
 own free Apple ID, and refresh it once a week (Apple's 7-day rule for free
 signing — your accounts stay). Full beginner guide, English and Bahasa
@@ -48,7 +51,7 @@ Indonesia: **[docs/INSTALL-WITHOUT-MAC.md](docs/INSTALL-WITHOUT-MAC.md)**.
 
 ## Build & install (Xcode, free Apple ID)
 
-1. Clone this repo and open `MuseSwitcher.xcodeproj` in Xcode.
+1. Clone this repo and open `ios/MuseSwitcher.xcodeproj` in Xcode.
 2. Select the **MuseSwitcher** target → **Signing & Capabilities** → check
    **Automatically manage signing** and pick your personal Team (your Apple ID).
    If Xcode complains about the bundle identifier, change it to something
@@ -63,26 +66,26 @@ to refresh, or use AltStore (it refreshes automatically over Wi-Fi).
 
 ## CI
 
-Every push to `main` builds the app for the iOS Simulator on GitHub Actions
-(`.github/workflows/build-ios.yml`, unsigned). Green CI means the project
-compiles.
+Pushes to `main` that touch `ios/` build the app for the iOS Simulator on
+GitHub Actions (`.github/workflows/build-ios.yml` at the repo root, unsigned).
+Green CI means the project compiles.
 
-Pushing a version tag (`v1.2.0`, …) additionally runs
+Releases are shared with the desktop app: one version, one GitHub Release,
+macOS + Windows + iOS assets together (shared version numbers from v1.7.4 on;
+this app was v1.3.0 in its old repo). A version tag also runs
 `.github/workflows/release-ios.yml`: a Release build for real iPhones with
 signing off, packaged as `MuseSwitcher-<version>-unsigned.ipa` and attached
-to that tag's GitHub Release (created first if it does not exist yet). The
-same workflow can be run manually to get the `.ipa` as a workflow artifact
-without making a release.
+to that same release. The workflow can also be run manually to get the `.ipa`
+as an artifact without making a release.
 
 ## What it is not (yet)
 
-- No auto-switch to the fullest account, skills, or Phone Link relay — this
-  app *is* the phone client. Group chat is capped at 4 accounts and works
-  best with 2–3; keep it on screen while answers come in, because iOS puts
-  hidden web views to sleep.
+- No Phone Link relay (this app *is* the phone client) and no desktop
+  external-agent API/CLI. Group skills are manual per group — there is no
+  skill library on iOS yet. Keep group chats on screen while answers come in,
+  because iOS puts hidden web views to sleep.
 - No App Store distribution by design.
 
 ## License
 
-MIT. The macOS fork this is based on is at
-https://github.com/fallahibagaskara/muse-switcher.
+MIT, same as the rest of this repository — see [`../LICENSE`](../LICENSE).

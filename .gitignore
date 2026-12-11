@@ -12,3 +12,13 @@ icons/dmg-bg.png
 windows/src-tauri/target/
 dist-windows/
 dist-release/
+
+# Local instruction notes, never part of the repo
+CARA-PAKAI*.txt
+
+# iOS / Xcode (ios/)
+xcuserdata/
+*.xcuserstate
+DerivedData/
+*.xcarchive
+*.ipa
