@@ -903,13 +903,13 @@ private struct MentionToken {
 private enum MentionCandidate: Identifiable {
     case member(AliveMember)
     case all
-    case Muse
+    case muse
 
     var id: String {
         switch self {
         case .member(let alive): return alive.account.id.uuidString
         case .all: return "mention-all"
-        case .Muse: return "mention-Muse"
+        case .muse: return "mention-Muse"
         }
     }
 
@@ -920,7 +920,7 @@ private enum MentionCandidate: Identifiable {
         switch self {
         case .member(let alive): return alive.account.name
         case .all: return "all"
-        case .Muse: return "Muse"
+        case .muse: return "Muse"
         }
     }
 
@@ -934,7 +934,7 @@ private enum MentionCandidate: Identifiable {
             return alive.account.email ?? "Member"
         case .all:
             return "Everyone in the group"
-        case .Muse:
+        case .muse:
             return "Auto-select by remaining quota"
         }
     }
