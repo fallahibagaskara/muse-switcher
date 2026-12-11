@@ -58,7 +58,7 @@ suspend fun WebView.evalJson(script: String): JSONObject? = JsResult.asJsonObjec
  * three interpolations left as __MUSE_*_JSON__ placeholders, adapter.json
  * is the muse.ai site adapter with its Mandarin matchers verbatim.
  */
-class Scripts(context: Context) {
+class Scripts(private val context: Context) {
     private fun asset(name: String): String =
         context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }
 
