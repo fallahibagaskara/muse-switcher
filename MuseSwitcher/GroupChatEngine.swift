@@ -2,304 +2,515 @@ import Foundation
 import UIKit
 import WebKit
 
-/// Group Chats for iPhone: one prompt, several accounts, the replies side
-/// by side. A port of the desktop fork's group chat (v1.7.3), honest about
-/// what that feature actually is and what a phone can and cannot do.
+/// Group Chats for iPhone, at desktop parity: persistent groups,
+/// @mentions, roles / shared context / skills, parallel, review and
+/// A2A-relay workflows, and @Muse auto-routing. A port of the desktop
+/// fork's group chat (v1.7.3: AppController.swift's `sendGroupMessage` /
+/// `runReviewPipeline` / `runA2aChain` / `pickAutoChannel` /
+/// `runMemberTurnWithFailover`, GroupEngine.swift's quota evaluation),
+/// honest about what that feature actually is and what a phone can and
+/// cannot do. The models and pure prompt/mention logic live in
+/// GroupChatModels.swift, persistence in GroupChatStore.swift; this file
+/// only runs turns.
 ///
-/// How desktop really works (macos/Sources/AppController.swift:3188-3545,
-/// MuseScripts.swift:1064-2079), because the port follows it:
+/// How desktop really works, because the port follows it:
 /// - There is no API. The prompt is typed into the composer of the chat
 ///   that is ALREADY OPEN in each account's WKWebView (React value-tracker
 ///   trick + input events, then the page's own Send button, Enter as
 ///   fallback) and the reply is read back out of the DOM. It is not a new
-///   chat, on desktop either — `newChatSelectors` exist in the adapter but
-///   the group send path never uses them.
+///   chat, on desktop either.
 /// - Before sending, the script snapshots a baseline (existing message
 ///   texts/elements, prompt needles, busy-word counts, a MutationObserver)
 ///   into `window.__museGroupJobs[jobId]`. Native then polls a second
-///   script every 450 ms: it finds the new user turn, extracts what came
-///   after it, strips status chrome ("Thinking…", 正在搜索, timestamps),
-///   and calls it done when the text has been stable 4.5-9 s with no stop
-///   button / busy words / DOM mutations / active chat POST (30 s hard
-///   cap). The script itself errors at 95 s with no reply text (async
-///   agent), 20 s if the message never left the composer, and reports
-///   401/403/429 from the fetch hook when it saw them.
-/// - Desktop keeps group web views unhidden behind its UI so WebKit does
-///   not throttle them (AppController.swift:1268-1273), runs members in
-///   parallel, and has no member cap beyond the warm-view settings.
+///   script: it finds the new user turn, extracts what came after it,
+///   strips status chrome ("Thinking…", timestamps), and calls it done
+///   when the text has been stable a while with no stop button / busy
+///   words / DOM mutations / active chat POST. The script itself errors
+///   at 95 s with no reply text (async agent), 20 s if the message never
+///   left the composer, and reports 401/403/429 from the fetch hook when
+///   it saw them.
+/// - Routing is desktop's, quirks included: @all beats everything; valid
+///   @mentions in the text beat the picked chips entirely; an auto
+///   channel is skipped when the dispatch already contains a member of
+///   that kind (on iPhone everyone is Muse, so "@Greg @Muse" is Greg
+///   alone); and an empty dispatch — a lone misspelled mention included
+///   — falls back to every eligible member.
 ///
 /// What iOS does differently, and why:
-/// - At most 4 accounts, 2-3 recommended. Every participant is a full
-///   desktop muse.ai in its own web content process; on a phone that is
-///   real memory, and iOS kills web processes under pressure (the poll
-///   then stops answering and that account fails cleanly — the others
-///   carry on). Desktop's "no cap" would be a lie here.
-/// - Starts are staggered ~0.8 s apart so four cold page loads do not hit
-///   the network and CPU in the same instant; after that everyone sends
-///   and polls in parallel (700 ms polls — the poll script scans the DOM,
-///   and four of those every 450 ms is needless heat). Not perfect
-///   parallelism, and the UI does not claim it is.
+/// - No member cap, but at most `maxConcurrent` turns run at once, in
+///   waves; the rest sit at an honest `.queued`. Every participant is a
+///   full desktop muse.ai in its own web content process, and iOS kills
+///   web processes under memory pressure. Desktop runs everyone at once;
+///   on a phone that would be a lie that ends in dead pages. Only the
+///   running wave's web views are mounted, starts are staggered ~0.8 s
+///   apart so cold page loads do not hit the network and CPU in the same
+///   instant, and polls run every 700 ms instead of desktop's 450 ms
+///   (the poll script scans the DOM; faster is needless heat).
+/// - Memory: a web view this batch created cold is discarded when its
+///   turn ends and a queue is still waiting, so a big group does not
+///   accumulate a page per member. An account the user already had warm
+///   is never thrown away, and a cold one is kept when nothing is queued
+///   behind it (the user may want to open that chat). Discarding only
+///   drops the page; the persistent login store is untouched.
+/// - Desktop silently drops logged-out / errored accounts from the
+///   eligible set. iOS has no trustworthy logged-out flag (the cookie
+///   mirror proves little), so eligibility is just "the account still
+///   exists" and a signed-out member fails its own turn as
+///   `.needsLogin`, in the open.
+/// - There are no external API/CLI agents on iPhone, so @api / @cli are
+///   recognised by the parser and then ignored instead of desktop's
+///   hard "no available members" error; a message mentioning only @api
+///   falls through to the empty-dispatch rule like any other.
+/// - One batch at a time. Desktop fires every send into unstructured
+///   tasks and lets rounds pile up behind its per-account lock; on a
+///   phone a second round would double the mounted pages or queue
+///   invisibly, so `send` / `retry` while a batch runs return a clear
+///   error for the UI instead.
 /// - A web view sitting on Spaces / Library / settings has no composer.
 ///   Desktop just errors after ~10 s; on a phone, where the account is
 ///   almost always wherever the user left it, that would fail constantly,
 ///   so after a few seconds with no composer this navigates that account
 ///   to muse.ai home and tries again. That does move the account off
-///   the page it was on — the UI says so before sending.
+///   the page it was on.
 /// - An unsent draft in the composer is never overwritten: desktop's
 ///   script replaces composer text blindly, so this probes first and
-///   fails that account with a clear message instead.
+///   fails that turn with a clear message instead.
 /// - Desktop auto-reloads and RESENDS once when a message looks stuck in
-///   "sending" (仍在发送中). That can deliver the prompt twice, so iOS
-///   reports the stall and lets the user look. No automatic resend, ever:
-///   a lost evaluateJavaScript result is also checked against the in-page
-///   job record before any retry, for the same reason.
+///   "sending". That can deliver the prompt twice, so iOS reports the
+///   stall and lets the user look. No automatic resend, ever: a lost
+///   evaluateJavaScript result is also checked against the in-page job
+///   record before any retry, for the same reason. (Auto-route failover
+///   is not a resend to the same account — it is desktop's one retry on
+///   a DIFFERENT account, and only for jobs the router picked.)
 /// - The fetch hook and rAF shim are evaluated into the page just before
-///   sending instead of at document start (see GroupChatScripts), and
-///   there is no auto-approve detection. Both degrade gracefully.
-/// - No @mentions, roles, shared context, review pipeline, A2A relay,
-///   auto-routing or external API/CLI members. One prompt, sent as typed,
-///   to the accounts picked. Desktop with none of those configured sends
-///   exactly the raw prompt too (GroupEngine.swift:128-165).
+///   sending instead of at document start (see GroupChatScripts). Both
+///   degrade gracefully.
+/// - Auto-routing reads only QuotaService's cached snapshots. Desktop
+///   reads its stored quota detail the same way; neither asks the page
+///   live before routing, so a stale reading can route to an account
+///   that has since run dry — the turn then fails honestly and failover
+///   gets its one try.
 ///
 /// The web views are the accounts' own, from WebViewManager — same
-/// persistent data store, same login, never a new session. While a session
-/// runs, GroupChatsView keeps them mounted at real size behind its opaque
-/// UI, the idle timer is held off, and closing the screen is blocked
-/// (cancel first): an unmounted or backgrounded WKWebView on iOS gets its
-/// timers and rendering throttled or suspended outright, and pretending
-/// otherwise would produce mystery timeouts.
-
-enum GroupChatStatus: String, Codable {
-    case preparing
-    case sending
-    case waiting
-    case done
-    case failed
-    case needsLogin
-    case timedOut
-    case cancelled
-
-    var isTerminal: Bool {
-        switch self {
-        case .preparing, .sending, .waiting: return false
-        case .done, .failed, .needsLogin, .timedOut, .cancelled: return true
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .preparing: return "Preparing"
-        case .sending: return "Sending"
-        case .waiting: return "Waiting for reply"
-        case .done: return "Done"
-        case .failed: return "Failed"
-        case .needsLogin: return "Needs sign-in"
-        case .timedOut: return "Timed out"
-        case .cancelled: return "Cancelled"
-        }
-    }
-}
-
-/// One account in the running (or just finished) session. Name and color
-/// are snapshotted so the card still reads sensibly if the account is
-/// renamed or deleted underneath the session.
-struct GroupChatParticipant: Identifiable {
-    let accountID: UUID
-    var accountName: String
-    var colorHex: String
-    var status: GroupChatStatus = .preparing
-    /// The reply so far. Kept on timeout/failure/cancel — a partial answer
-    /// is worth more than a clean error.
-    var text: String = ""
-    /// Transient page status ("Thinking…", "Searching…"), shown only
-    /// while there is no real text yet.
-    var progress: String = ""
-    var error: String?
-    var sentAt: Date?
-
-    var id: UUID { accountID }
-}
-
-/// One finished session on disk. Prompt, replies, account names and time
-/// only — never cookies or tokens.
-struct GroupChatHistoryEntry: Identifiable, Codable {
-    struct Result: Codable {
-        var accountID: UUID?
-        var accountName: String
-        var status: GroupChatStatus
-        var text: String
-        var error: String?
-    }
-
-    var id: UUID
-    var date: Date
-    var prompt: String
-    var results: [Result]
-}
+/// persistent data store, same login, never a new session. While a batch
+/// runs, the UI keeps `mountedWebViews` in the hierarchy at real size
+/// behind its opaque UI and the idle timer is held off: an unmounted or
+/// backgrounded WKWebView on iOS gets its timers and rendering throttled
+/// or suspended outright, and pretending otherwise would produce mystery
+/// timeouts.
 
 @MainActor
 final class GroupChatEngine: ObservableObject {
-    /// Four full desktop muse.ai web views is already a lot for a phone;
-    /// see the header. The UI explains the cap instead of hiding it.
-    static let maxParticipants = 4
-    static let minParticipants = 2
+    /// Turns allowed in flight at once. Three full desktop muse.ai web
+    /// views is already a lot for a phone; everyone else queues.
+    static let maxConcurrent = 3
 
-    /// Native ceiling per account. The poll script gives up at 95 s when
-    /// no reply text ever appears, but text that keeps changing (a long
+    /// Native ceiling per turn. The poll script gives up at 95 s when no
+    /// reply text ever appears, but text that keeps changing (a long
     /// agent task streaming progress into the chat) can legitimately run
     /// past desktop's 180 s of polling, so iOS waits 5 minutes and then
     /// keeps whatever partial reply it has.
     private static let pollDeadlineSeconds: TimeInterval = 300
 
-    @Published private(set) var participants: [GroupChatParticipant] = []
+    /// Desktop's AUTO_ROUTE_COOLDOWN_MS: a failed account is routed
+    /// around (not excluded — see pickAutoAccount) for two minutes.
+    private static let cooldownSeconds: TimeInterval = 120
+
+    /// Desktop's AUTO_ROUTE_STICKY_MAX_USED_PCT: at 85% used (15% left)
+    /// an account counts as low and loses its stickiness.
+    private static let stickyMaxUsedPercent = 85
+
     @Published private(set) var isRunning = false
-    @Published private(set) var currentPrompt: String = ""
-    /// Web views GroupChatsView must keep in the hierarchy, at real size,
-    /// for as long as they are listed here.
+    @Published private(set) var runningGroupID: UUID?
+    /// Web views the UI must keep in the hierarchy, at real size, for as
+    /// long as they are listed here. Only the running wave is ever here.
     @Published private(set) var mountedWebViews: [WKWebView] = []
-    @Published private(set) var history: [GroupChatHistoryEntry] = []
+    /// Transient page status ("Thinking…", "Searching…") per message,
+    /// shown only while there is no real reply text yet. Never persisted.
+    @Published private(set) var progressByMessage: [UUID: String] = [:]
 
-    private var webViewsByAccount: [UUID: WKWebView] = [:]
-    private var jobIDsByAccount: [UUID: String] = [:]
-    private var tasks: [UUID: Task<Void, Never>] = [:]
-    /// Identifies the live session. Every state update from a participant
-    /// task is checked against it, so a cancelled session's stragglers can
-    /// never write into the next one.
-    private var activeSessionID: UUID?
-    private weak var store: AccountStore?
-    private let historyURL: URL
+    // MARK: - Batch state (one batch at a time, cleared on teardown)
 
-    init() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        self.historyURL = support.appendingPathComponent("group-chats.json")
-        loadHistory()
+    /// Everything a batch needs, captured at launch so no helper has to
+    /// guess which stores are live. `id` identifies the batch: every
+    /// state update from a turn is checked against it, so a cancelled
+    /// batch's stragglers can never write into the next one.
+    private struct BatchContext {
+        let id: UUID
+        let groupID: UUID
+        let accounts: AccountStore
+        let groups: GroupChatStore
     }
 
-    // MARK: - Session lifecycle
+    private var activeBatch: BatchContext?
+    private var batchTask: Task<Void, Never>?
+    /// Unstructured child tasks (parallel jobs, A2A chains). Tracked
+    /// because cancelling the batch task does not cancel them.
+    private var childTasks: [Task<Void, Never>] = []
+    /// Assistant messages this batch owns, handoffs included as they are
+    /// created. Cancel touches exactly these, never older rounds.
+    private var batchMessageIDs: Set<UUID> = []
+    private var sentMessageIDs: Set<UUID> = []
+    private var sentAccountIDs: Set<UUID> = []
+    private var webViewsByAccount: [UUID: WKWebView] = [:]
 
-    /// Starts a session. `accounts` must already be the store's current
-    /// records (the view re-reads them at tap time, so an account deleted
-    /// since it was ticked simply is not here). Returns false without
-    /// doing anything if a session is already running or the selection is
-    /// out of bounds — the double-send guard lives here, not only in a
-    /// disabled button.
+    private struct PageJob {
+        let webView: WKWebView
+        let jobID: String
+    }
+    /// In-page jobs by job ID, kept until the batch ends so cancel can
+    /// disconnect every MutationObserver it started, failover's first
+    /// account included. (A finished job also cleans itself up inside
+    /// the poll script; deleting it twice is harmless.)
+    private var pageJobs: [String: PageJob] = [:]
+
+    /// Accounts with a turn in flight. This is both the per-account lock
+    /// and the wave counter: the lock makes active accounts unique, so
+    /// `count` IS the number of running turns.
+    private var activeAccountIDs: Set<UUID> = []
+
+    private struct PermitWaiter {
+        let accountID: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+    private var permitWaiters: [PermitWaiter] = []
+    /// Next turn may not start before this; each granted turn pushes it
+    /// 800 ms out, which staggers a wave's cold loads.
+    private var nextStartAllowed = Date.distantPast
+
+    // MARK: - Cross-batch routing / knowledge state (in memory only)
+
+    /// Desktop's stickyChannelAccount, one channel on iOS: group → the
+    /// account that last answered there. In memory, like desktop's.
+    private var stickyAccountByGroup: [UUID: UUID] = [:]
+    private var cooldownUntil: [UUID: Date] = [:]
+    private var lastAssignedAt: [UUID: Date] = [:]
+    /// Desktop's groupContextSynced: "groupID|accountID" → fingerprint of
+    /// the knowledge (shared context, enabled skill names, role) that
+    /// account has already been sent since the app started. In memory
+    /// only, like desktop's — a relaunch re-sends knowledge once, which
+    /// is the safe direction: the chat on the other side may be new.
+    private var knowledgeSynced: [String: String] = [:]
+
+    // MARK: - Small shared shapes
+
+    /// A group member whose account still exists, with the account as it
+    /// was when eligibility was read. Turns re-read the account before
+    /// sending; this snapshot only routes and labels.
+    private struct EligibleMember {
+        let account: MuseAccount
+        let role: String?
+    }
+
+    private struct Job {
+        let accountID: UUID
+        let messageID: UUID
+        /// True only for a job @Muse routing picked — the only kind
+        /// that may fail over to another account.
+        let autoRouted: Bool
+    }
+
+    private struct TurnSuccess {
+        let accountID: UUID
+        let name: String
+        let reply: String
+    }
+
+    private enum TurnOutcome {
+        case success(TurnSuccess)
+        case failed
+        case cancelled
+    }
+
+    // MARK: - Public API
+
+    /// Sends one round. Returns nil when the batch started, or an English
+    /// message for the UI when it did not (already running, empty group,
+    /// every quota exhausted, …). On refusal nothing is added to the
+    /// transcript — desktop throws before appending the user message
+    /// too, including when auto-routing finds nobody usable.
     @discardableResult
-    func start(prompt: String, accounts: [MuseAccount], store: AccountStore) -> Bool {
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        var seen = Set<UUID>()
-        let unique = accounts.filter { seen.insert($0.id).inserted }
-        guard !isRunning, activeSessionID == nil, !trimmed.isEmpty,
-              unique.count >= Self.minParticipants,
-              unique.count <= Self.maxParticipants else { return false }
-
-        self.store = store
-        let session = UUID()
-        activeSessionID = session
-        currentPrompt = trimmed
-        participants = unique.map {
-            GroupChatParticipant(accountID: $0.id, accountName: $0.name, colorHex: $0.colorHex)
+    func send(groupID: UUID, text: String, chipTargetIDs: [UUID], autoClaude: Bool, accounts: AccountStore, groups: GroupChatStore) -> String? {
+        guard !isRunning, activeBatch == nil else {
+            return "Another group chat round is still running. Wait for it to finish, or cancel it first."
         }
-        webViewsByAccount = [:]
-        jobIDsByAccount = [:]
-        mountedWebViews = []
-        isRunning = true
-        // A locked screen suspends the web views mid-answer. Held only
-        // while running; restored on finish and on cancel.
-        UIApplication.shared.isIdleTimerDisabled = true
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "The message is empty."
+        }
+        guard let group = groups.group(id: groupID) else {
+            return "This group no longer exists."
+        }
+        guard !group.isArchive else {
+            return "This archive is read-only."
+        }
+        let eligible = eligibleMembers(of: group, accounts: accounts)
+        guard !eligible.isEmpty else {
+            return "This group has no members whose accounts still exist."
+        }
 
-        for (index, account) in unique.enumerated() {
-            tasks[account.id] = Task { [weak self] in
-                guard let self else { return }
-                await self.run(account: account, prompt: trimmed, session: session, staggerIndex: index)
+        // Desktop's dispatch resolution (AppController.swift:3204-3225).
+        let parsed = GroupChatLogic.parseMentions(
+            text,
+            members: eligible.map { (id: $0.account.id, name: $0.account.name) }
+        )
+        var dispatch: [(member: EligibleMember, autoRouted: Bool)] = []
+        if parsed.mentionAll {
+            dispatch = eligible.map { ($0, false) }
+        } else {
+            // Valid text mentions beat the chips entirely; chips are only
+            // consulted when the text named nobody.
+            let explicitIDs = !parsed.memberIDs.isEmpty ? parsed.memberIDs : chipTargetIDs
+            for id in explicitIDs {
+                if let hit = eligible.first(where: { $0.account.id == id }),
+                   !dispatch.contains(where: { $0.member.account.id == id }) {
+                    dispatch.append((hit, false))
+                }
+            }
+            // @muse in the text or the auto chip. Desktop skips a channel
+            // the dispatch already represents, and on iPhone every member
+            // is Muse — so auto only ever fires on an empty dispatch.
+            // @api / @cli have no agents here and are simply ignored.
+            let wantsAuto = autoClaude || parsed.channels.contains("muse")
+            if wantsAuto && dispatch.isEmpty {
+                guard let picked = pickAutoAccount(groupID: groupID, eligible: eligible, excluded: []) else {
+                    return "All Muse accounts in this group have exhausted their quota, based on the last quota reading, so @Muse has nobody to route to."
+                }
+                dispatch.append((picked, true))
+            }
+            if dispatch.isEmpty {
+                // Desktop's fallback, lone misspelled mention included.
+                dispatch = eligible.map { ($0, false) }
             }
         }
-        return true
+
+        // The user message (text exactly as typed, targets as resolved)
+        // plus one queued placeholder per target, persisted before any
+        // turn starts — a crash mid-round leaves an honest transcript.
+        let now = Date()
+        var newMessages: [GroupChatMessage] = [
+            GroupChatMessage(
+                isUser: true,
+                senderName: "Me",
+                content: text,
+                date: now,
+                status: .done,
+                targets: dispatch.map { $0.member.account.id }
+            )
+        ]
+        var jobs: [Job] = []
+        let total = dispatch.count
+        for (index, item) in dispatch.enumerated() {
+            var stage: String? = nil
+            if group.workflowMode == .review && total >= 2 {
+                if index == 0 { stage = "Initial draft" }
+                else if index == total - 1 && total >= 3 { stage = "Final synthesis" }
+                else { stage = "Cross review" }
+            }
+            let message = GroupChatMessage(
+                accountID: item.member.account.id,
+                senderName: item.member.account.name,
+                colorHex: item.member.account.colorHex,
+                date: now.addingTimeInterval(Double(index + 1) / 1000),
+                status: .queued,
+                stageLabel: stage,
+                hopDepth: 0,
+                autoRouted: item.autoRouted
+            )
+            newMessages.append(message)
+            jobs.append(Job(accountID: item.member.account.id, messageID: message.id, autoRouted: item.autoRouted))
+        }
+        groups.mutateGroup(id: groupID, persist: true) { $0.messages.append(contentsOf: newMessages) }
+
+        let context = BatchContext(id: UUID(), groupID: groupID, accounts: accounts, groups: groups)
+        let mode = group.workflowMode
+        launch(context: context, messageIDs: Set(jobs.map { $0.messageID })) { [weak self] in
+            guard let self else { return }
+            if mode == .review && jobs.count >= 2 {
+                await self.runReviewPipeline(context: context, jobs: jobs, rawText: text)
+            } else if mode == .a2aRelay {
+                // Visited starts as every initial target, so an @all
+                // round hands off to nobody — that is desktop's behaviour,
+                // not an accident. Each chain copies the set; branches do
+                // not see each other's visits, also like desktop.
+                let visited = Set(jobs.map { $0.accountID })
+                await self.runConcurrently(jobs: jobs) { job in
+                    await self.runA2aChain(context: context, job: job, rawText: text, hopDepth: 0, visited: visited)
+                }
+            } else {
+                // Parallel, and review with fewer than two targets.
+                await self.runConcurrently(jobs: jobs) { job in
+                    _ = await self.runJob(context: context, job: job, rawText: text, stageInstruction: nil, a2aHop: nil)
+                }
+            }
+        }
+        return nil
     }
 
-    /// Stops waiting. Prompts already delivered stay delivered — Muse may
-    /// still answer in those chats; this only stops watching, and the UI
-    /// says so. Partial replies are kept and the session still lands in
-    /// history if anything was actually sent.
+    /// Retries one failed reply as a batch of one: the last user message
+    /// before it, mentions stripped by the normal prompt build, no stage
+    /// instruction and no relay chain — desktop's retry exactly (the
+    /// stage LABEL stays on the message, as it does there, and an
+    /// auto-routed message may still fail over once). Returns nil when
+    /// started, or an English message for the UI.
+    @discardableResult
+    func retry(groupID: UUID, messageID: UUID, accounts: AccountStore, groups: GroupChatStore) -> String? {
+        guard !isRunning, activeBatch == nil else {
+            return "Another group chat round is still running. Wait for it to finish, or cancel it first."
+        }
+        guard let group = groups.group(id: groupID),
+              let index = group.messages.firstIndex(where: { $0.id == messageID }) else {
+            return "That message no longer exists."
+        }
+        let message = group.messages[index]
+        guard !message.isUser,
+              message.status == .failed || message.status == .needsLogin || message.status == .timedOut else {
+            return "Only a failed reply can be retried."
+        }
+        guard let accountID = message.accountID, let account = accounts.account(id: accountID) else {
+            return "That account no longer exists, so the reply cannot be retried."
+        }
+        guard let question = group.messages[..<index].last(where: { $0.isUser })?.content,
+              !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "The original question could not be found."
+        }
+
+        groups.mutateGroup(id: groupID, persist: true) { group in
+            guard let i = group.messages.firstIndex(where: { $0.id == messageID }) else { return }
+            group.messages[i].status = .queued
+            group.messages[i].content = ""
+            group.messages[i].error = nil
+            // Refresh the snapshot while we are here; the account may
+            // have been renamed since the failed round.
+            group.messages[i].senderName = account.name
+            group.messages[i].colorHex = account.colorHex
+        }
+
+        let context = BatchContext(id: UUID(), groupID: groupID, accounts: accounts, groups: groups)
+        let job = Job(accountID: accountID, messageID: messageID, autoRouted: message.autoRouted)
+        launch(context: context, messageIDs: [messageID]) { [weak self] in
+            guard let self else { return }
+            _ = await self.runJob(context: context, job: job, rawText: question, stageInstruction: nil, a2aHop: nil)
+        }
+        return nil
+    }
+
+    /// Stops the batch. Prompts already delivered stay delivered — Muse
+    /// may still answer in those chats; this only stops watching, and
+    /// each cancelled message says which case it is in. Partial replies
+    /// are kept.
     func cancel() {
-        guard isRunning else { return }
-        // Invalidate the session first: task stragglers check it before
-        // every write, so nothing can flip a card back after this.
-        activeSessionID = nil
-        for task in tasks.values { task.cancel() }
-        tasks = [:]
-        for index in participants.indices where !participants[index].status.isTerminal {
-            participants[index].status = .cancelled
-            participants[index].progress = ""
-            if participants[index].sentAt != nil {
-                participants[index].error = "Stopped watching. The prompt was already sent, so Muse may still answer in that chat."
+        guard let context = activeBatch else { return }
+        // Invalidate the batch first: every turn checks it before writing,
+        // so nothing can flip a message back after this.
+        activeBatch = nil
+        let waiters = permitWaiters
+        permitWaiters = []
+        batchTask?.cancel()
+        for task in childTasks { task.cancel() }
+        for waiter in waiters { waiter.continuation.resume(returning: false) }
+
+        let owned = batchMessageIDs
+        let sent = sentMessageIDs
+        context.groups.mutateGroup(id: context.groupID, persist: true) { group in
+            for index in group.messages.indices
+            where owned.contains(group.messages[index].id) && !group.messages[index].status.isTerminal {
+                let wasSending = group.messages[index].status == .sending
+                group.messages[index].status = .cancelled
+                if sent.contains(group.messages[index].id) {
+                    group.messages[index].error = "Stopped watching. The prompt was already sent, so Muse may still answer in that chat."
+                } else if wasSending {
+                    // The send script may have delivered before its result
+                    // came back; claiming either way would be a guess.
+                    group.messages[index].error = "Cancelled while sending, so the prompt may or may not have been delivered. Open the account to check the chat."
+                } else {
+                    group.messages[index].error = "Cancelled before this prompt was sent."
+                }
             }
         }
         cleanupPageJobs()
-        finishSession(saveToHistory: participants.contains { $0.sentAt != nil })
+        teardown(context: context)
     }
 
-    /// Back to the compose screen. Only when idle; the web views unmount
-    /// (WebViewManager keeps owning them, pages stay as they are).
-    func reset() {
-        guard !isRunning else { return }
-        participants = []
-        currentPrompt = ""
-        mountedWebViews = []
+    /// Forgets which knowledge this group's accounts have been sent, so
+    /// the next round includes role / shared context / skills again.
+    /// The UI calls this after a knowledge edit or a new topic, where
+    /// "they already saw it" stops being a safe assumption. (A changed
+    /// fingerprint would re-send anyway; this also covers a new chat on
+    /// the other side, which the fingerprint cannot see.)
+    func invalidateKnowledge(groupID: UUID) {
+        let prefix = groupID.uuidString + "|"
+        knowledgeSynced = knowledgeSynced.filter { !$0.key.hasPrefix(prefix) }
+    }
+
+    // MARK: - Batch lifecycle
+
+    private func launch(context: BatchContext, messageIDs: Set<UUID>, work: @escaping @MainActor () async -> Void) {
+        activeBatch = context
+        batchMessageIDs = messageIDs
+        sentMessageIDs = []
+        sentAccountIDs = []
         webViewsByAccount = [:]
-        jobIDsByAccount = [:]
+        pageJobs = [:]
+        activeAccountIDs = []
+        permitWaiters = []
+        childTasks = []
+        mountedWebViews = []
+        progressByMessage = [:]
+        nextStartAllowed = .distantPast
+        isRunning = true
+        runningGroupID = context.groupID
+        // A locked screen suspends the web views mid-answer. Held only
+        // while running; restored on finish and on cancel.
+        UIApplication.shared.isIdleTimerDisabled = true
+        batchTask = Task { [weak self] in
+            await work()
+            self?.finishBatch(context: context)
+        }
     }
 
-    private func finishSession(saveToHistory: Bool) {
-        isRunning = false
-        UIApplication.shared.isIdleTimerDisabled = false
-        if saveToHistory, !currentPrompt.isEmpty {
-            let entry = GroupChatHistoryEntry(
-                id: UUID(),
-                date: Date(),
-                prompt: currentPrompt,
-                results: participants.map {
-                    GroupChatHistoryEntry.Result(
-                        accountID: $0.accountID,
-                        accountName: $0.accountName,
-                        status: $0.status,
-                        text: $0.text,
-                        error: $0.error
-                    )
-                }
-            )
-            history.insert(entry, at: 0)
-            if history.count > 50 { history = Array(history.prefix(50)) }
-            saveHistory()
-        }
+    private func finishBatch(context: BatchContext) {
+        // Cancel already tore this batch down (and a new one may be live).
+        guard activeBatch?.id == context.id else { return }
+        activeBatch = nil
+        teardown(context: context)
+    }
+
+    private func teardown(context: BatchContext) {
         // Quota moved for everyone who was actually sent a prompt. The
         // in-page script also refreshes itself after chat traffic; this
         // forced read is what makes the dashboard right when the user
-        // goes back. Accounts deleted mid-session are skipped.
-        for participant in participants where participant.sentAt != nil {
-            guard store?.account(id: participant.accountID) != nil,
-                  let webView = webViewsByAccount[participant.accountID],
-                  WebViewManager.shared.existingWebView(for: participant.accountID) === webView
+        // goes back. Accounts deleted mid-batch are skipped, and so are
+        // cold web views discarded for memory — the identity guard sees
+        // WebViewManager no longer holds them, and their cached quota
+        // simply stays at its last reading until the account is opened.
+        for accountID in sentAccountIDs {
+            guard context.accounts.account(id: accountID) != nil,
+                  let webView = webViewsByAccount[accountID],
+                  WebViewManager.shared.existingWebView(for: accountID) === webView
             else { continue }
-            QuotaService.shared.refresh(accountID: participant.accountID, webView: webView, force: true)
+            QuotaService.shared.refresh(accountID: accountID, webView: webView, force: true)
         }
+        batchTask = nil
+        childTasks = []
+        batchMessageIDs = []
+        sentMessageIDs = []
+        sentAccountIDs = []
+        webViewsByAccount = [:]
+        pageJobs = [:]
+        activeAccountIDs = []
+        permitWaiters = []
+        mountedWebViews = []
+        progressByMessage = [:]
+        isRunning = false
+        runningGroupID = nil
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
-    private func participantReachedTerminal(session: UUID) {
-        guard activeSessionID == session, isRunning else { return }
-        guard participants.allSatisfy({ $0.status.isTerminal }) else { return }
-        activeSessionID = nil
-        tasks = [:]
-        finishSession(saveToHistory: participants.contains { $0.sentAt != nil })
-    }
-
-    /// Disconnects the in-page MutationObservers and drops job records for
-    /// a cancelled session, so an abandoned page is not left observing.
-    /// (A finished job cleans itself up inside the poll script.)
+    /// Disconnects the in-page MutationObservers and drops job records
+    /// for a cancelled batch, so an abandoned page is not left observing.
     private func cleanupPageJobs() {
-        for (accountID, jobID) in jobIDsByAccount {
-            guard let webView = webViewsByAccount[accountID] else { continue }
-            let jobJSON = GroupChatScripts.jsonString(jobID)
+        for job in pageJobs.values {
+            let jobJSON = GroupChatScripts.jsonString(job.jobID)
             let js = """
             (() => { try {
               const jobs = window.__museGroupJobs || {};
@@ -308,112 +519,541 @@ final class GroupChatEngine: ObservableObject {
               delete jobs[\(jobJSON)];
             } catch (_) {} })();
             """
+            let webView = job.webView
             Task { _ = try? await webView.evaluateJavaScript(js) }
         }
     }
 
-    // MARK: - One account
+    /// Spawns one tracked task per job and waits for all of them. The
+    /// permit queue, not the task count, decides how many turns actually
+    /// run at once — extra tasks just wait at `.queued`. Synchronous on
+    /// the main actor from spawn to tracking, so cancel cannot slip
+    /// between the two and orphan a task.
+    private func runConcurrently(jobs: [Job], _ work: @escaping @MainActor (Job) async -> Void) async {
+        let tasks = jobs.map { job in Task { await work(job) } }
+        childTasks.append(contentsOf: tasks)
+        for task in tasks { await task.value }
+    }
 
-    private func run(account: MuseAccount, prompt: String, session: UUID, staggerIndex: Int) async {
-        defer { participantReachedTerminal(session: session) }
+    // MARK: - Waves and the per-account lock
 
-        if staggerIndex > 0 {
-            guard await sleep(milliseconds: staggerIndex * 800) else { return }
+    /// One atomic permit for both limits: a turn may start only when
+    /// fewer than `maxConcurrent` turns are running AND its account is
+    /// free. Two separate locks could deadlock (a turn holding a wave
+    /// slot waiting for an account whose holder waits for a slot), and
+    /// a slot-first order would waste the wave on a blocked account.
+    /// Waiters are granted in arrival order, skipping only those whose
+    /// account is busy, so a free slot is never left idle behind a
+    /// same-account collision. False means the batch was cancelled.
+    private func acquirePermit(accountID: UUID, context: BatchContext) async -> Bool {
+        guard activeBatch?.id == context.id, !Task.isCancelled else { return false }
+        return await withCheckedContinuation { continuation in
+            permitWaiters.append(PermitWaiter(accountID: accountID, continuation: continuation))
+            pumpPermits(context: context)
         }
-        guard isCurrent(session) else { return }
-        // Deleted between the tap and our turn: do not resurrect its
-        // purged data store by creating a web view for it.
-        guard let fresh = store?.account(id: account.id) else {
-            update(account.id, session: session) {
-                $0.status = .failed
-                $0.error = "This account was deleted before the prompt could be sent."
+    }
+
+    private func pumpPermits(context: BatchContext) {
+        guard activeBatch?.id == context.id else { return }
+        while activeAccountIDs.count < Self.maxConcurrent,
+              let index = permitWaiters.firstIndex(where: { !activeAccountIDs.contains($0.accountID) }) {
+            let waiter = permitWaiters.remove(at: index)
+            activeAccountIDs.insert(waiter.accountID)
+            waiter.continuation.resume(returning: true)
+        }
+    }
+
+    private func releasePermit(accountID: UUID, context: BatchContext) {
+        // A cancelled batch already cleared this state, and a new batch's
+        // permits are not ours to touch.
+        guard activeBatch?.id == context.id else { return }
+        activeAccountIDs.remove(accountID)
+        pumpPermits(context: context)
+    }
+
+    /// Staggers turn starts ~800 ms apart. Reserving the slot before
+    /// sleeping keeps a whole wave from computing the same start time;
+    /// a turn that starts long after the last one (every review stage,
+    /// most handoffs) waits not at all.
+    private func waitForStartSlot() async -> Bool {
+        let now = Date()
+        let scheduled = max(now, nextStartAllowed)
+        nextStartAllowed = scheduled.addingTimeInterval(0.8)
+        let delay = scheduled.timeIntervalSince(now)
+        if delay > 0 {
+            return await sleep(milliseconds: Int((delay * 1000).rounded()))
+        }
+        return !Task.isCancelled
+    }
+
+    // MARK: - Workflows
+
+    /// Desktop's review pipeline, fully sequential: first target drafts,
+    /// the middle cross-reviews, the last (with three or more) writes the
+    /// final synthesis. A failed draft skips the rest; a failed critique
+    /// is just left out, and synthesis runs regardless.
+    private func runReviewPipeline(context: BatchContext, jobs: [Job], rawText: String) async {
+        let draftOutcome = await runJob(
+            context: context, job: jobs[0], rawText: rawText,
+            stageInstruction: GroupChatLogic.reviewDraftInstruction(), a2aHop: nil
+        )
+        let draft: TurnSuccess
+        switch draftOutcome {
+        case .success(let success):
+            draft = success
+        case .cancelled:
+            return
+        case .failed:
+            for rest in jobs.dropFirst() {
+                updateMessage(rest.messageID, context: context, persist: true) {
+                    $0.status = .failed
+                    $0.error = "Draft failed, review skipped"
+                }
             }
             return
         }
 
-        let webView = WebViewManager.shared.webView(for: fresh)
-        webViewsByAccount[account.id] = webView
-        if !mountedWebViews.contains(where: { $0 === webView }) {
-            mountedWebViews.append(webView)
+        let hasSynthesis = jobs.count >= 3
+        let critiqueJobs = hasSynthesis ? Array(jobs[1..<(jobs.count - 1)]) : Array(jobs.dropFirst())
+        let critiqueInstruction = GroupChatLogic.reviewCritiqueInstruction(draftAuthor: draft.name, draft: draft.reply)
+        var critiques: [(author: String, text: String)] = []
+        for job in critiqueJobs {
+            guard isCurrent(context) else { return }
+            if case .success(let success) = await runJob(
+                context: context, job: job, rawText: rawText,
+                stageInstruction: critiqueInstruction, a2aHop: nil
+            ) {
+                critiques.append((author: success.name, text: success.reply))
+            }
+        }
+        if hasSynthesis, let synthesisJob = jobs.last, isCurrent(context) {
+            _ = await runJob(
+                context: context, job: synthesisJob, rawText: rawText,
+                stageInstruction: GroupChatLogic.reviewSynthesisInstruction(
+                    draftAuthor: draft.name, draft: draft.reply, critiques: critiques
+                ),
+                a2aHop: nil
+            )
+        }
+    }
+
+    /// Desktop's A2A chain. The reply is parsed for member mentions only
+    /// (@all and @Muse in a reply hand off to nobody), at most two
+    /// unvisited members are handed to, sequentially, each as a new
+    /// message. The predecessor's permit is already released before a
+    /// handoff asks for one, so chains can never deadlock the wave, and
+    /// the per-account lock keeps two chains out of the same chat.
+    private func runA2aChain(context: BatchContext, job: Job, rawText: String, hopDepth: Int, visited: Set<UUID>) async {
+        guard case .success(let success) = await runJob(
+            context: context, job: job, rawText: rawText, stageInstruction: nil, a2aHop: hopDepth
+        ), isCurrent(context),
+              let group = context.groups.group(id: context.groupID),
+              hopDepth < group.maxRelayHops else { return }
+
+        let eligible = eligibleMembers(of: group, accounts: context.accounts)
+        let parsed = GroupChatLogic.parseMentions(
+            success.reply,
+            members: eligible.map { (id: $0.account.id, name: $0.account.name) }
+        )
+        var visited = visited
+        // Desktop's visited holds the originally dispatched keys; after
+        // an auto-route failover the account that actually answered is
+        // not among them and could hand off to itself. Adding the real
+        // sender costs nothing and closes that hole.
+        visited.insert(success.accountID)
+        let nextIDs = parsed.memberIDs.filter { !visited.contains($0) }.prefix(2)
+
+        for nextID in nextIDs {
+            guard isCurrent(context),
+                  let member = eligible.first(where: { $0.account.id == nextID }) else { continue }
+            let message = GroupChatMessage(
+                accountID: nextID,
+                senderName: member.account.name,
+                colorHex: member.account.colorHex,
+                status: .queued,
+                stageLabel: "A2A Handoff #\(hopDepth + 1)",
+                hopDepth: hopDepth + 1
+            )
+            batchMessageIDs.insert(message.id)
+            context.groups.mutateGroup(id: context.groupID, persist: true) { $0.messages.append(message) }
+            // Desktop's handoff text verbatim — including that "Original
+            // question" is this turn's raw text, which on later hops is
+            // the previous handoff, not the user's first message.
+            let handoff = "Previous member \"\(success.name)\" is handing off to you:\n---\n\(success.reply.prefix(3200))\n---\nOriginal question: \(rawText)"
+            await runA2aChain(
+                context: context,
+                job: Job(accountID: nextID, messageID: message.id, autoRouted: false),
+                rawText: handoff,
+                hopDepth: hopDepth + 1,
+                visited: visited.union([nextID])
+            )
+        }
+    }
+
+    /// One job with desktop's failover: success makes the account sticky
+    /// for the group and clears its cooldown; failure starts a 120 s
+    /// cooldown, and an auto-routed job gets exactly one retry on a
+    /// different account, in the same message. Explicitly picked members
+    /// never fail over — the user asked for that account, not a stand-in.
+    /// (Desktop forgets the cooldown bookkeeping on the second turn;
+    /// here both turns are recorded the same way.)
+    private func runJob(context: BatchContext, job: Job, rawText: String, stageInstruction: String?, a2aHop: Int?) async -> TurnOutcome {
+        let first = await runSingleTurn(
+            context: context, accountID: job.accountID, messageID: job.messageID,
+            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop
+        )
+        switch first {
+        case .success(let success):
+            recordSuccess(accountID: success.accountID, groupID: context.groupID)
+            return first
+        case .cancelled:
+            return .cancelled
+        case .failed:
+            cooldownUntil[job.accountID] = Date().addingTimeInterval(Self.cooldownSeconds)
+        }
+
+        guard job.autoRouted, isCurrent(context),
+              let group = context.groups.group(id: context.groupID),
+              let replacement = pickAutoAccount(
+                groupID: context.groupID,
+                eligible: eligibleMembers(of: group, accounts: context.accounts),
+                excluded: [job.accountID]
+              )
+        else { return .failed }
+
+        // Same message, new sender. The user message's targets keep the
+        // originally resolved account, as on desktop.
+        progressByMessage.removeValue(forKey: job.messageID)
+        updateMessage(job.messageID, context: context, persist: true) {
+            $0.accountID = replacement.account.id
+            $0.senderName = replacement.account.name
+            $0.colorHex = replacement.account.colorHex
+            $0.autoRouted = true
+            $0.status = .queued
+            $0.content = ""
+            $0.error = nil
+        }
+        // The first turn's permit was released before we got here, so the
+        // replacement queues for a slot and its account like any turn.
+        let second = await runSingleTurn(
+            context: context, accountID: replacement.account.id, messageID: job.messageID,
+            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop
+        )
+        switch second {
+        case .success(let success):
+            recordSuccess(accountID: success.accountID, groupID: context.groupID)
+        case .failed:
+            cooldownUntil[replacement.account.id] = Date().addingTimeInterval(Self.cooldownSeconds)
+        case .cancelled:
+            break
+        }
+        return second
+    }
+
+    private func recordSuccess(accountID: UUID, groupID: UUID) {
+        stickyAccountByGroup[groupID] = accountID
+        cooldownUntil.removeValue(forKey: accountID)
+    }
+
+    // MARK: - Auto-routing (@Muse)
+
+    private struct QuotaEval {
+        var depleted: Bool
+        var stickyOk: Bool
+        var tier: Int
+        var effectiveUsedPercent: Int
+    }
+
+    /// Desktop's `evaluateAccountQuota` on the cached snapshot. Tiers:
+    /// unlimited 0, healthy plan 1, healthy additional tokens behind a
+    /// depleted plan 2, no reading at all 3, low (≤15% left) 4 — so
+    /// healthy beats unknown beats low, and depleted (plan gone and no
+    /// usable additional tokens) is excluded by the picker.
+    private func evaluateQuota(accountID: UUID) -> QuotaEval {
+        func isDepleted(_ s: String?) -> Bool {
+            let v = (s ?? "").lowercased()
+            return v.contains("已用尽") || v.contains("耗尽") || v.contains("depleted") || v == "0%" || v == "已使用 100%"
+        }
+        func isLow(_ s: String?) -> Bool {
+            let v = (s ?? "").lowercased()
+            return v.contains("偏低") || v.contains("low")
+        }
+        func isUnlimited(_ s: String?) -> Bool {
+            let v = (s ?? "").lowercased()
+            return v.contains("无限") || v.contains("unlimited")
+        }
+
+        guard let d = QuotaService.shared.snapshots[accountID] else {
+            return QuotaEval(depleted: false, stickyOk: true, tier: 3, effectiveUsedPercent: 50)
+        }
+        if isUnlimited(d.planValue) {
+            return QuotaEval(depleted: false, stickyOk: true, tier: 0, effectiveUsedPercent: 0)
+        }
+        let planDepleted = (d.planUsedPercent ?? -1) >= 100 || isDepleted(d.planValue)
+        let planLow = !planDepleted && ((d.planUsedPercent ?? -1) >= Self.stickyMaxUsedPercent || isLow(d.planValue))
+        let hasExtra = d.extraLabel != nil || d.extraValue != nil || d.extraUsedPercent != nil
+        let extraDepleted = hasExtra && ((d.extraUsedPercent ?? -1) >= 100 || isDepleted(d.extraValue))
+        let extraLow = hasExtra && !extraDepleted && ((d.extraUsedPercent ?? -1) >= Self.stickyMaxUsedPercent || isLow(d.extraValue))
+        if planDepleted {
+            if hasExtra && !extraDepleted {
+                return QuotaEval(depleted: false, stickyOk: !extraLow, tier: extraLow ? 4 : 2,
+                                 effectiveUsedPercent: d.extraUsedPercent ?? (extraLow ? 90 : 35))
+            }
+            return QuotaEval(depleted: true, stickyOk: false, tier: 9, effectiveUsedPercent: 100)
+        }
+        return QuotaEval(depleted: false, stickyOk: !planLow, tier: planLow ? 4 : 1,
+                         effectiveUsedPercent: d.planUsedPercent ?? (planLow ? 90 : 40))
+    }
+
+    /// Desktop's `pickAutoChannel` for the one iOS channel. Depleted
+    /// accounts are out; the group's sticky account wins while it is
+    /// free, not cooling down and not low; otherwise cooldown, busyness,
+    /// tier, used percent and least-recently-assigned decide, in that
+    /// order. Cooldown and busyness only sort to the back — a group of
+    /// one tired account still routes to it rather than refusing.
+    /// Nil only when every candidate is depleted (or excluded).
+    private func pickAutoAccount(groupID: UUID, eligible: [EligibleMember], excluded: Set<UUID>) -> EligibleMember? {
+        struct Candidate {
+            let member: EligibleMember
+            let index: Int
+            let coolingDown: Bool
+            let busy: Bool
+            let eval: QuotaEval
+            let lastAssigned: Date
+        }
+        let now = Date()
+        let busyIDs = activeAccountIDs.union(permitWaiters.map { $0.accountID })
+        var usable: [Candidate] = []
+        for (index, member) in eligible.enumerated() where !excluded.contains(member.account.id) {
+            let eval = evaluateQuota(accountID: member.account.id)
+            if eval.depleted { continue }
+            usable.append(Candidate(
+                member: member,
+                index: index,
+                coolingDown: (cooldownUntil[member.account.id] ?? .distantPast) > now,
+                busy: busyIDs.contains(member.account.id),
+                eval: eval,
+                lastAssigned: lastAssignedAt[member.account.id] ?? .distantPast
+            ))
+        }
+        guard !usable.isEmpty else { return nil }
+
+        let picked: EligibleMember
+        if let sticky = stickyAccountByGroup[groupID],
+           let hit = usable.first(where: { $0.member.account.id == sticky && !$0.busy && !$0.coolingDown && $0.eval.stickyOk }) {
+            picked = hit.member
+        } else {
+            usable.sort {
+                if $0.coolingDown != $1.coolingDown { return !$0.coolingDown }
+                if $0.busy != $1.busy { return !$0.busy }
+                if $0.eval.tier != $1.eval.tier { return $0.eval.tier < $1.eval.tier }
+                if $0.eval.effectiveUsedPercent != $1.eval.effectiveUsedPercent {
+                    return $0.eval.effectiveUsedPercent < $1.eval.effectiveUsedPercent
+                }
+                if $0.lastAssigned != $1.lastAssigned { return $0.lastAssigned < $1.lastAssigned }
+                return $0.index < $1.index
+            }
+            picked = usable[0].member
+        }
+        lastAssignedAt[picked.account.id] = now
+        return picked
+    }
+
+    // MARK: - One turn
+
+    /// Permit, turn, cleanup, release — in that order, so the next wave
+    /// mounts its pages only after this one has unmounted (and, when a
+    /// queue is waiting, discarded) its own.
+    private func runSingleTurn(context: BatchContext, accountID: UUID, messageID: UUID, rawText: String, stageInstruction: String?, a2aHop: Int?) async -> TurnOutcome {
+        guard await acquirePermit(accountID: accountID, context: context) else { return .cancelled }
+        updateMessage(messageID, context: context, persist: true) {
+            $0.status = .preparing
+            $0.error = nil
+        }
+        let execution = await performTurn(
+            context: context, accountID: accountID, messageID: messageID,
+            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop
+        )
+        if activeBatch?.id == context.id {
+            progressByMessage.removeValue(forKey: messageID)
+            if let webView = execution.webView {
+                mountedWebViews.removeAll { $0 === webView }
+                // Only a page this batch created cold, and only while a
+                // queue still needs the memory. The login store is not
+                // touched; the account just reloads next time it opens.
+                if execution.wasCold, queueRemains(context: context, excluding: messageID),
+                   WebViewManager.shared.existingWebView(for: accountID) === webView {
+                    WebViewManager.shared.discardWebView(for: accountID)
+                }
+            }
+        }
+        releasePermit(accountID: accountID, context: context)
+        return execution.outcome
+    }
+
+    /// Is anyone still waiting behind this turn? Permit waiters cover
+    /// parallel waves and chains; queued batch messages cover the review
+    /// pipeline, whose later stages have not asked for a permit yet. A
+    /// handoff that does not exist yet cannot count — its predecessor's
+    /// page is kept, which is the gentle side to err on.
+    private func queueRemains(context: BatchContext, excluding messageID: UUID) -> Bool {
+        if !permitWaiters.isEmpty { return true }
+        guard let group = context.groups.group(id: context.groupID) else { return false }
+        return group.messages.contains {
+            $0.id != messageID && batchMessageIDs.contains($0.id) && $0.status == .queued
+        }
+    }
+
+    private struct TurnExecution {
+        let outcome: TurnOutcome
+        let webView: WKWebView?
+        let wasCold: Bool
+    }
+
+    /// The mature send/poll core from the first iOS group-chat build,
+    /// near-verbatim, with the prompt now built from the group's
+    /// knowledge / stage / relay rules and every write aimed at one
+    /// transcript message instead of a session card.
+    private func performTurn(context: BatchContext, accountID: UUID, messageID: UUID, rawText: String, stageInstruction: String?, a2aHop: Int?) async -> TurnExecution {
+        var webView: WKWebView? = nil
+        var wasCold = false
+        func done(_ outcome: TurnOutcome) -> TurnExecution {
+            TurnExecution(outcome: outcome, webView: webView, wasCold: wasCold)
+        }
+        func fail(_ status: GroupChatStatus, _ message: String) -> TurnExecution {
+            self.updateMessage(messageID, context: context, persist: true) {
+                $0.status = status
+                $0.error = message
+            }
+            return done(.failed)
+        }
+
+        guard await waitForStartSlot(), isCurrent(context) else { return done(.cancelled) }
+        // Deleted between dispatch and our turn: do not resurrect its
+        // purged data store by creating a web view for it.
+        guard let account = context.accounts.account(id: accountID) else {
+            return fail(.failed, "This account was deleted before the prompt could be sent.")
+        }
+        guard let group = context.groups.group(id: context.groupID) else {
+            return done(.failed)
+        }
+
+        // Prompt, built fresh at turn time like desktop: routing mentions
+        // stripped (a handoff's quoted reply included), knowledge only
+        // when this account has not seen this fingerprint since launch,
+        // relay rules only while hops and peers remain.
+        let eligible = eligibleMembers(of: group, accounts: context.accounts)
+        let role = group.members.first(where: { $0.accountID == accountID })?.role
+        let fingerprint = "\(group.sharedContext)|\(group.skills.filter { $0.enabled }.map { $0.name }.joined(separator: ","))|\(role ?? "")"
+        let syncKey = "\(context.groupID.uuidString)|\(accountID.uuidString)"
+        var a2aInstruction: String? = nil
+        if let hop = a2aHop, group.workflowMode == .a2aRelay, hop < group.maxRelayHops {
+            let peers = eligible.filter { $0.account.id != accountID }.map { $0.account.name }
+            if !peers.isEmpty {
+                a2aInstruction = GroupChatLogic.a2aRules(
+                    alias: account.name, peers: peers, hopsRemaining: group.maxRelayHops - hop
+                )
+            }
+        }
+        let prompt = GroupChatLogic.buildPrompt(
+            question: GroupChatLogic.stripRoutingMentions(rawText, memberNames: eligible.map { $0.account.name }),
+            role: role,
+            sharedContext: group.sharedContext,
+            skills: group.skills,
+            includeKnowledge: knowledgeSynced[syncKey] != fingerprint,
+            stageInstruction: stageInstruction,
+            a2aInstruction: a2aInstruction
+        )
+
+        wasCold = WebViewManager.shared.existingWebView(for: accountID) == nil
+        let view = WebViewManager.shared.webView(for: account)
+        webView = view
+        webViewsByAccount[accountID] = view
+        if !mountedWebViews.contains(where: { $0 === view }) {
+            mountedWebViews.append(view)
         }
         // Give SwiftUI a beat to actually attach it before we ask the page
         // anything — geometry in a detached web view is not trustworthy,
         // and the send script's visibility checks are all geometry.
-        guard await sleep(milliseconds: 300) else { return }
+        guard await sleep(milliseconds: 300), isCurrent(context) else { return done(.cancelled) }
 
-        guard await waitForPage(webView) else {
-            guard isCurrent(session) else { return }
-            update(account.id, session: session) {
-                $0.status = .failed
-                $0.error = "muse.ai did not finish loading for this account. Check the connection, open the account once, then try again."
-            }
-            return
+        guard await waitForPage(view, context: context) else {
+            guard isCurrent(context) else { return done(.cancelled) }
+            return fail(.failed, "muse.ai did not finish loading for this account. Check the connection, open the account once, then try again.")
         }
-        guard isCurrent(session) else { return }
+        guard isCurrent(context) else { return done(.cancelled) }
 
-        await installHooksAndWake(webView)
-        if await composerHasDraft(webView) {
-            update(account.id, session: session) {
-                $0.status = .failed
-                $0.error = "This account has an unsent draft in its chat box, so nothing was sent — sending would have replaced it. Open the account, send or clear the draft, then try again."
-            }
-            return
+        await installHooksAndWake(view)
+        if await composerHasDraft(view) {
+            guard isCurrent(context) else { return done(.cancelled) }
+            return fail(.failed, "This account has an unsent draft in its chat box, so nothing was sent — sending would have replaced it. Open the account, send or clear the draft, then try again.")
         }
+        guard isCurrent(context) else { return done(.cancelled) }
 
-        update(account.id, session: session) { $0.status = .sending }
+        updateMessage(messageID, context: context, persist: true) { $0.status = .sending }
         let jobID = "job_" + String(UUID().uuidString.prefix(8))
-        jobIDsByAccount[account.id] = jobID
+        pageJobs[jobID] = PageJob(webView: view, jobID: jobID)
         let sendJs = GroupChatScripts.buildGroupSendJs(
             adapter: GroupChatScripts.museAdapter, jobId: jobID, promptText: prompt
         )
 
-        var outcome = await attemptSend(webView, sendJs: sendJs, jobID: jobID, attempts: 10, session: session)
-        if case .noComposer = outcome {
+        var outcome = await attemptSend(view, sendJs: sendJs, jobID: jobID, attempts: 10, context: context)
+        if case .noComposer = outcome, isCurrent(context) {
             // Probably Spaces, Library or settings — a page with no chat
             // box. Desktop gives up here; go home and try properly. Only
             // navigate when not already at the root, so a slow-loading
             // main chat is never restarted under itself.
-            if webView.url?.path != "/" && webView.url?.path.isEmpty != true {
-                update(account.id, session: session) {
-                    $0.status = .preparing
-                    $0.progress = "No chat box on that page — opening muse.ai home…"
+            if view.url?.path != "/" && view.url?.path.isEmpty != true {
+                updateMessage(messageID, context: context, persist: true) { $0.status = .preparing }
+                progressByMessage[messageID] = "No chat box on that page — opening muse.ai home…"
+                view.load(URLRequest(url: WebViewManager.museURL))
+                _ = await waitForPage(view, context: context)
+                guard isCurrent(context) else { return done(.cancelled) }
+                await installHooksAndWake(view)
+                if await composerHasDraft(view) {
+                    progressByMessage.removeValue(forKey: messageID)
+                    return fail(.failed, "This account has an unsent draft in its chat box, so nothing was sent — sending would have replaced it. Open the account, send or clear the draft, then try again.")
                 }
-                webView.load(URLRequest(url: WebViewManager.museURL))
-                _ = await waitForPage(webView)
-                guard isCurrent(session) else { return }
-                await installHooksAndWake(webView)
-                if await composerHasDraft(webView) {
-                    update(account.id, session: session) {
-                        $0.status = .failed
-                        $0.progress = ""
-                        $0.error = "This account has an unsent draft in its chat box, so nothing was sent — sending would have replaced it. Open the account, send or clear the draft, then try again."
-                    }
-                    return
-                }
-                update(account.id, session: session) { $0.status = .sending; $0.progress = "" }
+                progressByMessage.removeValue(forKey: messageID)
+                updateMessage(messageID, context: context, persist: true) { $0.status = .sending }
             }
-            outcome = await attemptSend(webView, sendJs: sendJs, jobID: jobID, attempts: 24, session: session)
+            outcome = await attemptSend(view, sendJs: sendJs, jobID: jobID, attempts: 24, context: context)
         }
 
+        if !isCurrent(context) {
+            // Cancel landed while a send result was in flight. A delivered
+            // prompt still counts as knowledge seen; anything else must
+            // not be recorded as a failure the account earned.
+            if case .sent = outcome { knowledgeSynced[syncKey] = fingerprint }
+            return done(.cancelled)
+        }
         switch outcome {
         case .cancelled:
-            return
+            return done(.cancelled)
         case .needsLogin(let message):
-            update(account.id, session: session) { $0.status = .needsLogin; $0.error = message }
-            return
+            return fail(.needsLogin, message)
         case .failed(let message), .noComposer(let message):
-            update(account.id, session: session) { $0.status = .failed; $0.error = message }
-            return
+            return fail(.failed, message)
         case .sent:
             break
         }
 
-        update(account.id, session: session) {
+        // The knowledge rode along with a prompt the page accepted, so
+        // this account has seen the fingerprint — true even if the batch
+        // was cancelled while the send result was in flight.
+        knowledgeSynced[syncKey] = fingerprint
+        guard isCurrent(context) else { return done(.cancelled) }
+        sentMessageIDs.insert(messageID)
+        sentAccountIDs.insert(accountID)
+        progressByMessage.removeValue(forKey: messageID)
+        updateMessage(messageID, context: context, persist: true) {
             $0.status = .waiting
-            $0.sentAt = Date()
-            $0.progress = ""
+            $0.error = nil
         }
-        await poll(accountID: account.id, accountName: fresh.name, webView: webView, jobID: jobID, session: session)
+        return done(await poll(
+            context: context, accountID: accountID, accountName: account.name,
+            messageID: messageID, webView: view, jobID: jobID
+        ))
     }
 
     private enum SendOutcome {
@@ -424,17 +1064,17 @@ final class GroupChatEngine: ObservableObject {
         case cancelled
     }
 
-    /// Desktop's send loop (AppController.swift:3459-3472): retry only
-    /// `no_composer` / `retry_soon`, anything else is final. One iOS
-    /// addition: if an evaluateJavaScript result is lost entirely (web
-    /// process hiccup), the in-page job record is checked before retrying
-    /// — the record is created before the composer is touched, so its
-    /// presence means "may already have sent" and retrying could deliver
-    /// the prompt twice.
-    private func attemptSend(_ webView: WKWebView, sendJs: String, jobID: String, attempts: Int, session: UUID) async -> SendOutcome {
+    /// Desktop's send loop: retry only `no_composer` / `retry_soon`,
+    /// anything else is final. One iOS addition: if an
+    /// evaluateJavaScript result is lost entirely (web process hiccup),
+    /// the in-page job record is checked before retrying — the record is
+    /// created before the composer is touched, so its presence means
+    /// "may already have sent" and retrying could deliver the prompt
+    /// twice.
+    private func attemptSend(_ webView: WKWebView, sendJs: String, jobID: String, attempts: Int, context: BatchContext) async -> SendOutcome {
         var lastNoComposer = "No chat input found on the current page. Please switch to that account's page to check its sign-in status."
         for attempt in 0..<attempts {
-            guard isCurrent(session), !Task.isCancelled else { return .cancelled }
+            guard isCurrent(context) else { return .cancelled }
             if let result = await evaluateJSON(webView, sendJs, as: SendResult.self) {
                 if result.ok == true { return .sent }
                 let status = result.status ?? "error"
@@ -457,87 +1097,96 @@ final class GroupChatEngine: ObservableObject {
         return .noComposer(lastNoComposer)
     }
 
-    private func poll(accountID: UUID, accountName: String, webView: WKWebView, jobID: String, session: UUID) async {
+    private func poll(context: BatchContext, accountID: UUID, accountName: String, messageID: UUID, webView: WKWebView, jobID: String) async -> TurnOutcome {
         let pollJs = GroupChatScripts.buildGroupPollJs(
             adapter: GroupChatScripts.museAdapter, jobId: jobID, memberAlias: accountName
         )
         let deadline = Date().addingTimeInterval(Self.pollDeadlineSeconds)
         var consecutiveSilentPolls = 0
+        var lastRealText = ""
 
         while Date() < deadline {
-            guard await sleep(milliseconds: 700) else { return }
-            guard isCurrent(session) else { return }
+            guard await sleep(milliseconds: 700) else { return .cancelled }
+            guard isCurrent(context) else { return .cancelled }
             guard let result = await evaluateJSON(webView, pollJs, as: PollResult.self) else {
+                guard isCurrent(context) else { return .cancelled }
                 consecutiveSilentPolls += 1
                 // ~18 s of silence: the web content process was most
                 // likely killed for memory or the page navigated away.
-                // Fail this account cleanly; the prompt was delivered, so
+                // Fail this turn cleanly; the prompt was delivered, so
                 // the answer may still be in the chat itself.
                 if consecutiveSilentPolls >= 25 {
-                    update(accountID, session: session) {
+                    updateMessage(messageID, context: context, persist: true) {
                         $0.status = .failed
-                        $0.progress = ""
                         $0.error = "This account's page stopped responding (iOS may have reclaimed it for memory). The prompt was sent — open the account to see the chat itself."
                     }
-                    return
+                    return .failed
                 }
                 continue
             }
+            // Cancel may have landed while the script was running; the
+            // transcript writes below are batch-guarded, the transient
+            // progress dictionary is not.
+            guard isCurrent(context) else { return .cancelled }
             consecutiveSilentPolls = 0
             let text = (result.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
             switch result.state ?? "streaming" {
             case "streaming":
                 if result.transient == true {
-                    update(accountID, session: session) { if $0.text.isEmpty { $0.progress = text } }
-                } else if !text.isEmpty {
-                    update(accountID, session: session) { $0.text = text; $0.progress = "" }
+                    if lastRealText.isEmpty && !text.isEmpty {
+                        progressByMessage[messageID] = text
+                    }
+                } else if !text.isEmpty && text != lastRealText {
+                    lastRealText = text
+                    progressByMessage.removeValue(forKey: messageID)
+                    // Streaming text is not persisted every 700 ms; the
+                    // terminal transition writes the final reply.
+                    updateMessage(messageID, context: context, persist: false) { $0.content = text }
                 }
             case "done":
-                update(accountID, session: session) {
-                    if !text.isEmpty { $0.text = text }
-                    $0.progress = ""
+                let reply = text.isEmpty ? lastRealText : text
+                updateMessage(messageID, context: context, persist: true) {
+                    if !reply.isEmpty { $0.content = reply }
                     $0.status = .done
+                    $0.error = nil
                 }
-                return
+                return .success(TurnSuccess(accountID: accountID, name: accountName, reply: reply))
             case "stalled_retry":
                 // Desktop reloads and resends here. iOS will not risk a
                 // duplicate prompt; the user can see the chat in one tap.
-                update(accountID, session: session) {
+                updateMessage(messageID, context: context, persist: true) {
                     $0.status = .failed
-                    $0.progress = ""
                     $0.error = "The message looks stuck in \"sending\" on this account. It was not resent automatically, to avoid sending it twice — open the account to check the chat."
                 }
-                return
+                return .failed
             case "needs_auth":
-                update(accountID, session: session) {
+                updateMessage(messageID, context: context, persist: true) {
                     $0.status = .needsLogin
-                    $0.progress = ""
                     $0.error = Self.nonEmpty(result.error) ?? "This account needs attention on its own page."
                 }
-                return
+                return .failed
             default:
                 let message = Self.nonEmpty(result.error) ?? "Reply error."
-                update(accountID, session: session) {
+                updateMessage(messageID, context: context, persist: true) {
                     // The poll script's own timeout wording (95 s with no
-                    // reply, 20 s unsent — MuseScripts.swift:2055-2070)
-                    // is a timeout, not a generic failure. Partial text,
-                    // if any was ever read, stays on the card.
+                    // reply, 20 s unsent) is a timeout, not a generic
+                    // failure. Partial text, if any was ever read, stays
+                    // on the message.
                     $0.status = Self.isTimeoutMessage(message) ? .timedOut : .failed
-                    $0.progress = ""
                     $0.error = message
                 }
-                return
+                return .failed
             }
         }
 
-        update(accountID, session: session) {
+        updateMessage(messageID, context: context, persist: true) {
             $0.status = .timedOut
-            $0.progress = ""
-            $0.error = $0.text.isEmpty
+            $0.error = lastRealText.isEmpty
                 ? "No reply after 5 minutes. The prompt was sent — open the account to check the chat."
                 : "Still working after 5 minutes, so this may be a partial reply. Open the account to see the rest."
         }
+        return .failed
     }
 
     private static func nonEmpty(_ value: String?) -> String? {
@@ -563,10 +1212,10 @@ final class GroupChatEngine: ObservableObject {
     /// early state, not an error. A page whose loading flag never clears
     /// (long-lived connections can do that) is accepted after 20 s — the
     /// send loop's own retries are the real readiness check.
-    private func waitForPage(_ webView: WKWebView) async -> Bool {
+    private func waitForPage(_ webView: WKWebView, context: BatchContext) async -> Bool {
         let start = Date()
         while Date().timeIntervalSince(start) < 35 {
-            if Task.isCancelled { return false }
+            if !isCurrent(context) { return false }
             if let url = webView.url, url.host?.hasSuffix("muse.ai") == true {
                 if !webView.isLoading { return true }
                 if Date().timeIntervalSince(start) > 20 { return true }
@@ -579,8 +1228,7 @@ final class GroupChatEngine: ObservableObject {
     /// Installs the desktop rAF shim + fetch hook into the live page (both
     /// install-guarded; see GroupChatScripts for the honest limits), then
     /// desktop's wake-and-settle: focus/visibility/pageshow events, and a
-    /// few extra beats while the page says it is reconnecting
-    /// (AppController.swift:3380-3394).
+    /// few extra beats while the page says it is reconnecting.
     private func installHooksAndWake(_ webView: WKWebView) async {
         _ = try? await webView.evaluateJavaScript(GroupChatScripts.backgroundRafInitJs)
         _ = try? await webView.evaluateJavaScript(GroupChatScripts.netHookInitJs)
@@ -642,14 +1290,33 @@ final class GroupChatEngine: ObservableObject {
 
     // MARK: - State plumbing
 
-    private func isCurrent(_ session: UUID) -> Bool {
-        activeSessionID == session && !Task.isCancelled
+    /// Members whose accounts still exist, in group order, deduplicated.
+    /// Signed-out accounts stay eligible on purpose (see the header):
+    /// their turn reports `.needsLogin` instead of vanishing.
+    private func eligibleMembers(of group: GroupChatGroup, accounts: AccountStore) -> [EligibleMember] {
+        var seen = Set<UUID>()
+        var out: [EligibleMember] = []
+        for member in group.members {
+            guard seen.insert(member.accountID).inserted,
+                  let account = accounts.account(id: member.accountID) else { continue }
+            out.append(EligibleMember(account: account, role: member.role))
+        }
+        return out
     }
 
-    private func update(_ accountID: UUID, session: UUID, _ mutate: (inout GroupChatParticipant) -> Void) {
-        guard activeSessionID == session,
-              let index = participants.firstIndex(where: { $0.accountID == accountID }) else { return }
-        mutate(&participants[index])
+    private func isCurrent(_ context: BatchContext) -> Bool {
+        activeBatch?.id == context.id && !Task.isCancelled
+    }
+
+    /// The one write path into the transcript during a batch. Guarded by
+    /// batch identity, so a straggler from a cancelled batch writes
+    /// nowhere; a group or message deleted mid-batch is simply absent.
+    private func updateMessage(_ messageID: UUID, context: BatchContext, persist: Bool, _ mutate: (inout GroupChatMessage) -> Void) {
+        guard activeBatch?.id == context.id else { return }
+        context.groups.mutateGroup(id: context.groupID, persist: persist) { group in
+            guard let index = group.messages.firstIndex(where: { $0.id == messageID }) else { return }
+            mutate(&group.messages[index])
+        }
     }
 
     /// False when cancelled, so callers can bail with one guard.
@@ -660,30 +1327,6 @@ final class GroupChatEngine: ObservableObject {
         } catch {
             return false
         }
-    }
-
-    // MARK: - History (group-chats.json, never accounts.json)
-
-    func deleteHistory(id: UUID) {
-        history.removeAll { $0.id == id }
-        saveHistory()
-    }
-
-    func clearHistory() {
-        history = []
-        saveHistory()
-    }
-
-    private func loadHistory() {
-        guard let data = try? Data(contentsOf: historyURL),
-              let decoded = try? JSONDecoder().decode([GroupChatHistoryEntry].self, from: data)
-        else { return }
-        history = decoded
-    }
-
-    private func saveHistory() {
-        guard let data = try? JSONEncoder().encode(history) else { return }
-        try? data.write(to: historyURL, options: .atomic)
     }
 }
 

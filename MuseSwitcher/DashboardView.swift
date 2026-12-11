@@ -242,9 +242,7 @@ struct DashboardView: View {
                     Text("Group Chats")
                         .font(.headline)
                         .foregroundStyle(.primary)
-                    Text(store.accounts.count >= 2
-                         ? "Ask 2–4 accounts the same thing and compare their replies."
-                         : "Add at least one more account to ask several at once.")
+                    Text("Your groups, with @mentions, roles, review and A2A relay.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
@@ -261,12 +259,8 @@ struct DashboardView: View {
             .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(store.accounts.count < 2)
-        .opacity(store.accounts.count >= 2 ? 1 : 0.65)
         .accessibilityLabel("Group Chats")
-        .accessibilityHint(store.accounts.count >= 2
-                           ? "Ask two to four accounts the same thing"
-                           : "Needs at least two accounts")
+        .accessibilityHint("Open your group chats")
     }
 
     // MARK: - Accounts
