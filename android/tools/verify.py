@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Static verification without an Android SDK: XML/JSON parse, Kotlin
+balance scan, manifest/dependency checks, JS syntax, and a Python mirror
+of the pure logic (mentions, cookies, backup, JS-result decoding).
+The mirror tests the ALGORITHMS as ported; CI compile is still the proof
+for the Kotlin itself."""
+import json, pathlib, re, subprocess, sys, xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+fails = []
+def check(name, cond):
+    print(("PASS " if cond else "FAIL ") + name)
+    if not cond: fails.append(name)
+
+# ---------- files / XML / JSON ----------
+xmls = list(ROOT.rglob("*.xml"))
+for x in xmls:
+    try: ET.parse(x)
+    except Exception as e: check(f"xml {x.name}: {e}", False)
+check(f"{len(xmls)} XML files parse", True)
+adapter = json.loads((ROOT/"app/src/main/assets/adapter.json").read_text())
+check("adapter.json parses, 34 transient words", len(adapter["transientStatusWords"]) == 34)
+man = (ROOT/"app/src/main/AndroidManifest.xml").read_text()
+check("manifest: INTERNET only", man.count("uses-permission") == 1 and "INTERNET" in man)
+check("manifest: launcher MainActivity, no backup", ".MainActivity" in man and 'allowBackup="false"' in man)
+gradle = (ROOT/"app/build.gradle.kts").read_text()
+check("universal APK: no abiFilters / ndk / splits",
+      not re.search(r"abiFilters|ndk\s*\{|splits\s*\{", gradle))
+check("version 1.7.5/37, min26 target35",
+      all(s in gradle for s in ('versionName = "1.7.5"',"versionCode = 37","minSdk = 26","targetSdk = 35","compileSdk = 35")))
+check("deps only webkit+coroutines", gradle.count("implementation(") == 2)
+
+# ---------- JS syntax ----------
+for js in sorted((ROOT/"app/src/main/assets").glob("*.js")):
+    s = js.read_text()
+    for k,v in {"__MUSE_ADAPTER_JSON__":json.dumps(adapter),"__MUSE_JOB_JSON__":'"job_1"',
+                "__MUSE_PROMPT_JSON__":'"hi"',"__MUSE_ALIAS_JSON__":'"A"'}.items():
+        s = s.replace(k,v)
+    p = pathlib.Path("/tmp/_check.js"); p.write_text(s)
+    r = subprocess.run(["node","--check",str(p)],capture_output=True,text=True)
+    check(f"node --check {js.name}", r.returncode == 0)
+
+# ---------- Kotlin balance scan ----------
+def strip_kotlin(s):
+    out=[]; i=0
+    while i < len(s):
+        if s.startswith("//",i): i = s.find("\n",i) if s.find("\n",i)>=0 else len(s)
+        elif s.startswith("/*",i):
+            d=1; i+=2
+            while i<len(s) and d:
+                if s.startswith("/*",i): d+=1; i+=2
+                elif s.startswith("*/",i): d-=1; i+=2
+                else: i+=1
+        elif s.startswith('"""',i):
+            j=s.find('"""',i+3); i = len(s) if j<0 else j+3
+        elif s[i] in '"\'':
+            q=s[i]; i+=1
+            while i<len(s) and s[i]!=q:
+                i += 2 if s[i]=="\\" else 1
+            i+=1
+        else: out.append(s[i]); i+=1
+    return "".join(out)
+
+kts = sorted(ROOT.rglob("*.kt")) + sorted(ROOT.rglob("*.kts"))
+for k in kts:
+    s = strip_kotlin(k.read_text())
+    ok = all(s.count(a)==s.count(b) for a,b in [("{","}"),("(",")"),("[","]")])
+    check(f"balance {k.name} ({s.count('{')} braces)", ok)
+src = "\n".join(k.read_text() for k in kts if k.suffix==".kt")
+check("no R.* references (programmatic UI)", not re.search(r"\bR\.(layout|id|string|drawable)\.", src))
+check("no CookieManager.getInstance for accounts", "CookieManager.getInstance()" not in strip_kotlin(src))
+check("no secrets / sample cookies", not re.search(r"(ghp_|github_pat_|-----BEGIN|sessionToken\s*=\s*\")", src))
+for api in ["WebViewCompat.setProfile","ProfileStore.getInstance().getOrCreateProfile",
+            "CookieManagerCompat.getCookieInfo","WebViewFeature.MULTI_PROFILE",
+            "WebViewFeature.GET_COOKIE_INFO","addDocumentStartJavaScript","onRenderProcessGone",
+            "deleteProfile","getCurrentWebViewPackage"]:
+    check(f"API used: {api}", api in src)
+
+# ---------- Python mirror: mentions ----------
+def is_alnum(c): return c is not None and ord(c)<128 and c.isalnum()
+def parse_mentions(text, members):
+    srt = sorted([m for m in members if m[1]], key=lambda m:-len(m[1]))
+    ids=[]; chans=[]; all_=False; i=0
+    while i < len(text):
+        ch=text[i]
+        if ch not in "@＠": i+=1; continue
+        if i>0 and is_alnum(text[i-1]): i+=1; continue
+        after=text[i+1:]; low=after.lower()
+        if after.startswith(("全体成员","全体","所有人")) or (low.startswith("all") and not is_alnum(after[3] if len(after)>3 else None)):
+            all_=True; i+=1; continue
+        m=False
+        for mid,name in srt:
+            if low.startswith(name.lower()):
+                if mid not in ids: ids.append(mid)
+                i+=1+len(name); m=True; break
+        if m: continue
+        for c in ("muse","api","cli"):
+            if low.startswith(c) and not is_alnum(after[len(c)] if len(after)>len(c) else None):
+                if c not in chans: chans.append(c)
+                i+=1+len(c); m=True; break
+        if not m: i+=1
+    return all_,ids,chans
+
+M=[("1","Greg"),("2","Gregory Smith"),("3","Muse")]
+check("mention @all", parse_mentions("@all hi",M)==(True,[],[]))
+check("email is not a mention", parse_mentions("mail a@all.com",M)==(False,[],[]))
+check("@alloy is a word", parse_mentions("@alloy",M)==(False,[],[]))
+check("longest name with space wins", parse_mentions("@Gregory Smith look",M)[1]==["2"])
+check("@Greg! reaches Greg", parse_mentions("@Greg! look",M)[1]==["1"])
+check("member named Muse beats channel", parse_mentions("@Muse hi",M)==(False,["3"],[]))
+check("@Muse channel when no such member", parse_mentions("@Muse hi",M[:2])==(False,[],["muse"]))
+check("full-width ＠ + Mandarin all", parse_mentions("＠全体成员 hi",M)[0])
+check("dedup + order", parse_mentions("@Greg @Gregory Smith @Greg",M)[1]==["1","2"])
+
+def strip_mentions(text,names):
+    aliases=sorted([n for n in names if n]+["全体成员","全体","所有人","all","muse","api","cli"],key=len,reverse=True)
+    out=""; i=0
+    while i<len(text):
+        ch=text[i]
+        if ch in "@＠" and not (i>0 and is_alnum(text[i-1])):
+            after=text[i+1:]; low=after.lower()
+            hit=next((a for a in aliases if low.startswith(a.lower())),None)
+            if hit:
+                i+=1+len(hit)
+                while i<len(text) and text[i] in " \t、": i+=1
+                continue
+        out+=ch; i+=1
+    c=out.strip(" \t\n\r，,、：:")
+    return c or text.strip()
+check("strip @all", strip_mentions("@all what is x?",["Greg"])=="what is x?")
+check("strip keeps email", strip_mentions("mail a@all.com please",["Greg"])=="mail a@all.com please")
+check("strip only-mention returns original", strip_mentions("@all",["Greg"])=="@all")
+check("strip name+colon", strip_mentions("@Greg: hi",["Greg"])=="hi")
+
+# ---------- mirror: cookies ----------
+def parse_netscape(text):
+    out=[]
+    for raw in text.splitlines():
+        line=raw.strip(); ho=False
+        if line.startswith("#HttpOnly_"): ho=True; line=line[10:]
+        if not line or line.startswith("#"): continue
+        f=line.split()
+        if len(f)<7: continue
+        e=float(f[4]); e=e if e>0 else None
+        out.append(dict(name=f[5],value=f[6],domain=f[0],path=f[2],expirationDate=e,
+                        secure=f[3].upper()=="TRUE",httpOnly=ho,hostOnly=f[1].upper()!="TRUE",session=e is None))
+    return out
+ns=parse_netscape("# Netscape\n#HttpOnly_.muse.ai\tTRUE\t/\tTRUE\t1893456000\tsession\tEXAMPLE\nmuse.ai\tFALSE\t/api\tFALSE\t0\tpref\tx\n")
+check("netscape HttpOnly kept", len(ns)==2 and ns[0]["httpOnly"] and ns[0]["secure"])
+check("netscape 0 = session, hostOnly", ns[1]["session"] and ns[1]["hostOnly"] and ns[1]["expirationDate"] is None)
+js=json.loads('[{"name":"a","value":"1","domain":".muse.ai","path":"/","secure":true,"httpOnly":true,"expirationDate":1893456000,"sameSite":"lax","hostOnly":false,"session":false}]')
+check("json cookie shape", js[0]["sameSite"]=="lax")
+def parse_raw(t):
+    out=[]
+    for p in t.split(";"):
+        p=p.strip()
+        if "=" in p and p.index("=")>0:
+            n,v=p.split("=",1); out.append((n.strip(),v.strip()))
+    return out
+check("raw header, = in value", parse_raw("a=1; b=x=y")==[("a","1"),("b","x=y")])
+
+def set_cookie(c):
+    host_c=c["name"].startswith("__Host-"); ss=(c.get("sameSite") or "").lower()
+    secure=c.get("secure") or host_c or c["name"].startswith("__Secure-") or ss=="none"
+    path="/" if host_c else (c.get("path") or "/")
+    host=c["domain"].lstrip(".") or "muse.ai"
+    s=f'{c["name"]}={c["value"]}'
+    if not host_c and c.get("hostOnly") is not True: s+=f'; Domain={c["domain"]}'
+    s+=f'; Path={path}'
+    if c.get("session") is not True and c.get("expirationDate"):
+        s+="; Expires="+datetime.fromtimestamp(c["expirationDate"],timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    if secure: s+="; Secure"
+    if c.get("httpOnly"): s+="; HttpOnly"
+    if ss in ("lax","strict","none"): s+="; SameSite="+ss.capitalize()
+    return f"https://{host}{path}",s
+u,h=set_cookie(dict(name="__Host-auth",value="v",domain=".muse.ai",path="/api",secure=False,httpOnly=True,expirationDate=1893456000,sameSite="lax"))
+check("__Host-: no Domain, Secure, Path=/", "Domain=" not in h and "; Secure" in h and "Path=/;" in h and u=="https://muse.ai/")
+u,h=set_cookie(dict(name="s",value="v",domain=".muse.ai",path="/",secure=True,hostOnly=False,session=True))
+check("domain cookie keeps Domain, session has no Expires", "Domain=.muse.ai" in h and "Expires" not in h)
+u,h=set_cookie(dict(name="s",value="v",domain="muse.ai",path="/",hostOnly=True,session=True,sameSite="none"))
+check("host-only no Domain; SameSite=None forces Secure", "Domain=" not in h and "; Secure" in h and "SameSite=None" in h)
+
+def parse_set_cookie(header,host,now=1700000000.0):
+    parts=[p.strip() for p in header.split(";") if p.strip()]
+    n,v=parts[0].split("=",1); d=dict(name=n.strip(),value=v.strip(),domain=None,path="/",
+        expirationDate=None,secure=False,httpOnly=False,sameSite=None)
+    for a in parts[1:]:
+        k,_,val=a.partition("="); k=k.strip().lower(); val=val.strip()
+        if k=="domain": d["domain"]=val or None
+        elif k=="path": d["path"]=val or "/"
+        elif k=="secure": d["secure"]=True
+        elif k=="httponly": d["httpOnly"]=True
+        elif k=="samesite": d["sameSite"]=val.lower() or None
+        elif k=="max-age": d["expirationDate"]=now+int(val)
+        elif k=="expires" and d["expirationDate"] is None:
+            d["expirationDate"]=datetime.strptime(val,"%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=timezone.utc).timestamp()
+    d["hostOnly"]=d["domain"] is None; d["domain"]=d["domain"] or host; d["session"]=d["expirationDate"] is None
+    return d
+c=parse_set_cookie("__Host-auth=v; Path=/; Expires=Tue, 01 Jan 2030 00:00:00 GMT; Secure; HttpOnly; SameSite=Lax","muse.ai")
+check("parse Set-Cookie round-trip", c["hostOnly"] and c["secure"] and c["httpOnly"] and c["sameSite"]=="lax" and c["expirationDate"]==1893456000)
+c=parse_set_cookie("s=v; Domain=.muse.ai; Path=/api; Max-Age=3600","muse.ai")
+check("parse Domain+Max-Age", not c["hostOnly"] and c["path"]=="/api" and c["expirationDate"]==1700003600)
+# full build->parse round trip
+orig=dict(name="session",value="EXAMPLE",domain=".muse.ai",path="/",secure=True,httpOnly=True,expirationDate=1893456000,sameSite="lax",hostOnly=False,session=False)
+back=parse_set_cookie(set_cookie(orig)[1],"muse.ai")
+check("build->parse identical fields", all(back[k]==orig[k] for k in orig))
+
+# ---------- mirror: backup dedup + JS decode ----------
+def import_backup(accounts,existing):
+    names={a["name"].strip().lower() for a in existing}
+    emails={a["email"].strip().lower() for a in existing if a.get("email")}
+    added=[]; skipped=0
+    for a in accounts:
+        nk=a["name"].strip().lower(); ek=(a.get("email") or "").strip().lower() or None
+        if nk in names or (ek and ek in emails): skipped+=1; continue
+        names.add(nk);  emails.add(ek) if ek else None; added.append(a)
+    return added,skipped
+a,s=import_backup([{"name":" main "},{"name":"New","email":"X@Y.Z"},{"name":"Other","email":"x@y.z"},{"name":"Two"}],
+                  [{"name":"Main","email":"m@x"}])
+check("backup dedup name/email case+space", [x["name"] for x in a]==["New","Two"] and s==2)
+
+def js_decode(raw):
+    if raw is None: return None
+    t=raw.strip()
+    if t in ("","null","undefined"): return None
+    try: return json.loads(t)
+    except Exception: return None
+check("evaluateJavascript string-in-string", js_decode(json.dumps('{"ok":true}'))=='{"ok":true}')
+check("evaluateJavascript null/undefined", js_decode("null") is None and js_decode(None) is None)
+check("evaluateJavascript boolean", js_decode("true") is True)
+check("evaluateJavascript unicode+quotes", js_decode(json.dumps('a "b" 正在'))=='a "b" 正在')
+
+print(f"\n{len(fails)} failure(s)")
+sys.exit(1 if fails else 0)

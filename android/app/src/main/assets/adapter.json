@@ -1,0 +1,87 @@
+{
+  "id": "muse",
+  "name": "Muse · Meta",
+  "hostPatterns": [
+    "muse.ai",
+    "*.muse.ai"
+  ],
+  "composerSelectors": [
+    "textarea[placeholder*=\"消息\"]",
+    "textarea[placeholder*=\"Message\" i]",
+    "textarea"
+  ],
+  "sendButtonSelectors": [
+    "button[aria-label*=\"发送\"]",
+    "button[title*=\"发送\"]",
+    "button[aria-label*=\"Send\" i]",
+    "button[type=\"submit\"]"
+  ],
+  "stopButtonSelectors": [
+    "button[aria-label*=\"停止\"]",
+    "button[aria-label*=\"Stop\" i]",
+    "button[data-testid*=\"stop\" i]"
+  ],
+  "messageListSelectors": [
+    "[data-testid=\"message-list\"]"
+  ],
+  "assistantMessageSelectors": [
+    "[data-message-author-role=\"assistant\"]",
+    "[data-testid*=\"assistant\" i]"
+  ],
+  "newChatSelectors": [
+    "button[aria-label*=\"新对话\"]",
+    "button[aria-label*=\"New chat\" i]",
+    "a[aria-label*=\"New chat\" i]"
+  ],
+  "newChatUrl": "https://muse.ai/",
+  "threadUrlPatterns": [
+    "/c/",
+    "/chat/",
+    "/thread/",
+    "/s/"
+  ],
+  "transientStatusWords": [
+    "正在预热",
+    "预热中",
+    "空闲中",
+    "已连接",
+    "连接中",
+    "正在连接",
+    "仍在发送中",
+    "发送中",
+    "努力工作中",
+    "工作中",
+    "努力思考中",
+    "检索中",
+    "正在检索",
+    "正在回复",
+    "回复中",
+    "正在分析",
+    "分析中",
+    "正在查询",
+    "查询中",
+    "正在处理",
+    "处理中",
+    "正在生成",
+    "生成中",
+    "正在准备",
+    "准备中",
+    "搜索中",
+    "正在搜索",
+    "正在搜索网页",
+    "正在联网搜索",
+    "Researching channels",
+    "Researching",
+    "Searching",
+    "加载中",
+    "待命中"
+  ],
+  "chatApiPatterns": [
+    "/api/",
+    "/events",
+    "/chat",
+    "/view"
+  ],
+  "preferEnterSubmit": false,
+  "asyncAgent": true
+}
