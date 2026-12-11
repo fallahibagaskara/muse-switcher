@@ -1,12 +1,20 @@
 # Muse Switcher — Native macOS & Windows Multi-Account Client for Meta Muse (`muse.ai`)
 
-> **Fork notice:** This is a fork of [lucaisgrowing/muse-switcher](https://github.com/luca-is-growing/muse-switcher), MIT licensed. It is an **English-first, macOS-focused** fork: the UI strings are translated from Chinese to English, a dashboard home view and plain export-all-cookies / import-backup are added, and macOS builds run via GitHub Actions. The original repository and its authors are credited in full; see [`LICENSE`](./LICENSE). The upstream project remains the source of the Windows client, Phone Link / Muse Relay, and most features documented below.
+> **Fork notice:** This is a fork of [lucaisgrowing/muse-switcher](https://github.com/lucaisgrowing/muse-switcher), MIT licensed. It is an **English-first, macOS-focused** fork: the UI strings are translated from Chinese to English, a dashboard home view and plain export-all-cookies / import-backup are added, and macOS builds run via GitHub Actions. The original repository and its authors are credited in full; see [`LICENSE`](./LICENSE). The upstream project remains the source of the Windows client, Phone Link / Muse Relay, and most features documented below.
 
 <p align="left">
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
-  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe)</a> ·
+  <a href="https://github.com/fallahibagaskara/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe)</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/showcase-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/showcase-en.png" />
+    <img src="./docs/assets/showcase-en.png" alt="Muse Switcher — macOS & Windows multi-account desktop client paired with iPhone Muse Relay" width="100%" />
+  </picture>
 </p>
 
 **Muse Switcher** (`muse-switcher`) is an ultra-light (**~3.4 MB on macOS / ~4 MB Windows installer**, zero Electron / Chromium bloat) native desktop client for **Meta Muse ([muse.ai](https://muse.ai))** built around two flagship workflows:
@@ -62,7 +70,7 @@ Stop logging in and out on mobile Safari. Control every isolated Muse account ru
 
 ## Download or Build (macOS 14+ & Windows 10/11)
 
-Download the latest installers from **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)**:
+Download the latest installers from **[GitHub Releases](https://github.com/fallahibagaskara/muse-switcher/releases/latest)**:
 - **macOS (Apple Silicon)**: `Muse-Switcher-*-macOS-arm64.dmg`
 - **Windows (x64)**: `Muse-Switcher-*-Windows-x64-setup.exe` (uses built-in Edge WebView2)
 

@@ -145,6 +145,18 @@ interface RelaySpaceDetailData {
   items: RelaySectionItem[];
   actions: { label: string }[];
   summaryText?: string;
+  spaceHtml?: string;
+  spaceCss?: string;
+  spaceLinks?: string[];
+  spaceBaseUrl?: string;
+  spaceHtmlClass?: string;
+  spaceHtmlTheme?: string;
+  spaceHtmlStyle?: string;
+  spaceIsFullDoc?: boolean;
+  visibleTextLen?: number;
+  spaceBg?: string;
+  spaceColor?: string;
+  spaceSource?: string;
   hasIframe?: boolean;
   hasCrossOriginIframe?: boolean;
   snapshotDataUrl?: string;
@@ -152,6 +164,13 @@ interface RelaySpaceDetailData {
   hasComposer?: boolean;
   isGenerating?: boolean;
   messages?: ChatMessage[];
+  diag?: {
+    iframeCount?: number;
+    childFrames?: number;
+    hasSrcdoc?: boolean;
+    mainIsChatLike?: boolean;
+    source?: string;
+  };
 }
 
 interface RelaySectionTab {
@@ -181,6 +200,17 @@ interface RelaySectionData {
   summaryText?: string;
 }
 
+interface RelayMobileMirrorData {
+  accountId: string;
+  title: string;
+  url: string;
+  width: number;
+  height: number;
+  snapshotDataUrl?: string;
+  frameHash?: string;
+  unchanged?: boolean;
+}
+
 type ViewMode = "account_chat" | "spaces" | "groups" | "group_chat" | "account_settings" | "relay_settings";
 
 const LAST_ACC_KEY = "muse_mobile_last_account_v1";
@@ -201,8 +231,14 @@ let quickPromptsOpen = false;
 let chatCache = new Map<string, RelayChatData>();
 let threadsCache = new Map<string, RelayThreadsData>();
 let spacesListCache = new Map<string, RelaySpacesListData>();
+let mobileMirrorCache = new Map<string, RelayMobileMirrorData>();
+let mobileMirrorSupported: boolean | null = null;
+let mobileMirrorBusy = false;
+let mobileMirrorInFlight = false;
+let mobileMirrorSeq = 0;
+let mobileMirrorFollowupTimer: number | null = null;
 let activeSpaceDetail: RelaySpaceDetailData | null = null;
-let spaceViewMode: "mirror" | "cards" = "mirror";
+let spaceViewMode: "native" | "snapshot" = "native";
 let spaceInteracting = false;
 let sectionCache = new Map<string, RelaySectionData>();
 let optimisticUserMsg = new Map<string, { text: string; atMs: number }>();
@@ -224,7 +260,8 @@ function esc(s: string): string {
 }
 
 function renderMarkdownLite(raw: string): string {
-  let html = esc(raw);
+  const cleaned = String(raw || "").replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "").trim();
+  let html = esc(cleaned);
   html = html.replace(/```([\s\S]*?)```/g, (_m, code) => `<pre><code>${code.trim()}</code></pre>`);
   html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
@@ -837,19 +874,181 @@ function renderAccountChatScreen(accountId: string | null): string {
   `;
 }
 
+function buildSpaceSrcDoc(sp: RelaySpaceDetailData): string {
+  const clickBridgeScript = `<script>
+document.addEventListener("click", function(ev) {
+  var t = ev.target && ev.target.closest ? ev.target.closest('[data-muse-act-id], a, button, [role="button"], [role="tab"], [role="switch"], input[type="checkbox"]') : null;
+  if (!t) return;
+  var actId = t.getAttribute("data-muse-act-id") || "";
+  var label = ((t.innerText || t.getAttribute("aria-label") || t.getAttribute("title") || "") + "").replace(/\\s+/g, " ").trim().slice(0, 80);
+  if (actId || label) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    window.parent.postMessage({ type: "__muse_phone_space_act__", actId: actId, label: label }, "*");
+  }
+}, true);
+</script>`;
+  const mobileResponsiveCss = `<style>
+  *, *::before, *::after { box-sizing: border-box !important; }
+  html, body {
+    margin: 0 !important;
+    padding: 12px 14px 36px !important;
+    width: 100% !important;
+    max-width: 100vw !important;
+    height: auto !important;
+    min-height: 100% !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+  .sr-only, .visually-hidden, [hidden] { display: none !important; }
+  img, video, svg, canvas, table, pre { max-width: 100% !important; height: auto; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  pre { overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+  @media (max-width: 600px) {
+    [style*="min-width"] { min-width: 0 !important; }
+    [style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
+  }
+  a, button, [role="button"], [role="tab"], [data-muse-act-id] {
+    cursor: pointer !important;
+    -webkit-tap-highlight-color: rgba(0, 100, 224, 0.14);
+  }
+</style>`;
+
+  // Full srcdoc HTML document from Muse Space iframe: keep its own styles & layout intact, add mobile viewport & click bridge
+  if (sp.spaceIsFullDoc && sp.spaceHtml) {
+    let doc = sp.spaceHtml.replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "");
+    const viewportMeta = `<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=yes" />`;
+    if (/<head[^>]*>/i.test(doc)) {
+      doc = doc.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}${mobileResponsiveCss}`);
+    } else {
+      doc = `${viewportMeta}${mobileResponsiveCss}${doc}`;
+    }
+    if (/<\/body>/i.test(doc)) {
+      doc = doc.replace(/<\/body>/i, `${clickBridgeScript}</body>`);
+    } else {
+      doc += clickBridgeScript;
+    }
+    return doc;
+  }
+
+  const safeCss = (sp.spaceCss || "").replace(/<\/style/gi, "<\\/style");
+  const safeHtml = (sp.spaceHtml || "")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+    .replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "");
+  const linkTags = (sp.spaceLinks ?? [])
+    .filter((u) => /^https?:\/\//i.test(u))
+    .slice(0, 16)
+    .map((u) => `<link rel="stylesheet" href="${esc(u)}" />`)
+    .join("\n");
+  const baseHref = /^https?:\/\//i.test(sp.spaceBaseUrl || "")
+    ? sp.spaceBaseUrl!
+    : /^https?:\/\//i.test(sp.url || "")
+      ? sp.url
+      : "https://muse.ai/";
+  const htmlClassAttr = sp.spaceHtmlClass ? ` class="${esc(sp.spaceHtmlClass)}"` : "";
+  const htmlThemeAttr = sp.spaceHtmlTheme ? ` data-theme="${esc(sp.spaceHtmlTheme)}"` : "";
+  const htmlStyleAttr = sp.spaceHtmlStyle ? ` style="${esc(sp.spaceHtmlStyle)}"` : "";
+  const isTransparent = !sp.spaceBg || sp.spaceBg === "rgba(0, 0, 0, 0)" || sp.spaceBg === "transparent";
+  const bgStyle = isTransparent ? "" : `background:${sp.spaceBg};`;
+  const colorStyle = sp.spaceColor ? `color:${sp.spaceColor};` : "";
+  return `<!doctype html>
+<html${htmlClassAttr}${htmlThemeAttr}${htmlStyleAttr}>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=yes" />
+<base href="${esc(baseHref)}" target="_blank" />
+${linkTags}
+<style>${safeCss}</style>
+${mobileResponsiveCss}
+<style>
+  html, body { ${bgStyle} ${colorStyle} }
+  body > div, body > main, body > section {
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    position: static !important;
+    transform: none !important;
+  }
+</style>
+</head>
+<body>
+${safeHtml}
+${clickBridgeScript}
+</body>
+</html>`;
+}
+
 function renderSpacesScreen(): string {
   const acc = openAccountId ? snapshot?.accounts.find((a) => a.id === openAccountId) : null;
 
-  // Detail screen when a Space is opened
+  // Primary mode (macOS v1.7.1+): Real 390px Muse Mobile Web live interactive mirror!
+  if (mobileMirrorSupported !== false && openAccountId) {
+    const mirror = mobileMirrorCache.get(openAccountId);
+    const hasImg = Boolean(mirror?.snapshotDataUrl);
+    return `
+      <header class="app-header">
+        ${renderBrandBar()}
+        <div class="header-main-row">
+          <button class="header-account-btn" data-open-switcher="1" aria-label="Switch Muse account">
+            <div class="sw-av-wrap">
+              <div class="avatar sm">${acc?.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc?.alias || "M"))}</div>
+              ${acc ? `<span class="sw-status-dot ${accountDotClass(acc)}"></span>` : ""}
+            </div>
+            <div style="min-width:0;text-align:left">
+              <div class="header-title-row">
+                <span class="header-title">Spaces · ${esc(acc?.alias || "Muse")}</span>
+                <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </div>
+              <div class="header-sub">Muse mobile page sync · tap and swipe to control it directly</div>
+            </div>
+          </button>
+          <div class="header-actions">
+            <button class="icon-btn" id="btn-mirror-back" title="Back to previous page" aria-label="Back">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button class="icon-btn" id="btn-mirror-refresh" title="Refresh view" aria-label="Refresh view">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+      <div class="space-full-wrap" style="background:#f5f7fa;touch-action:none">
+        ${
+          hasImg
+            ? `<div id="mobile-mirror-stage" style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none">
+                <img id="mobile-mirror-img" src="${mirror!.snapshotDataUrl}" alt="Muse Space" draggable="false" style="max-width:100%;max-height:100%;width:auto;height:auto;display:block;pointer-events:none;background:#fff" />
+              </div>`
+            : `<div class="empty-state" style="padding:36px 20px">
+                <div style="font-size:14px;font-weight:600;margin-bottom:6px">Loading ${esc(acc?.alias || "Muse")} mobile Space…</div>
+                <div style="font-size:12px;color:var(--text-muted)">The first open syncs this account’s Muse mobile page — about 2–3 seconds</div>
+              </div>`
+        }
+        <div id="mobile-mirror-busy" class="space-mirror-progress" style="display:${mobileMirrorBusy ? "block" : "none"}">
+          <div class="space-mirror-progress-bar"></div>
+        </div>
+      </div>
+      ${renderBottomTabBar()}
+      ${renderAccountSwitcherSheet()}
+    `;
+  }
+
+  // Detail screen when a Space is opened (fallback for hosts without mobileMirror)
   if (activeSpaceDetail && activeSpaceDetail.accountId === openAccountId) {
     const sp = activeSpaceDetail;
     const tabs = sp.tabs ?? [];
     const items = sp.items ?? [];
     const actions = sp.actions ?? [];
     const msgs = sp.messages ?? [];
+    const rawHtml = (sp.spaceHtml || "").trim();
+    const hasVisualHtml = /<(?:img|svg|table|canvas|h1|h2|h3|article|section|button)/i.test(rawHtml);
+    const visLen = typeof sp.visibleTextLen === "number" ? sp.visibleTextLen : rawHtml.replace(/<[^>]+>/g, "").trim().length;
+    const hasHtml = rawHtml.length >= 40 && (visLen >= 10 || hasVisualHtml || Boolean(sp.spaceIsFullDoc));
     const hasSnapshot = Boolean(sp.snapshotDataUrl);
-    const hasStructured = tabs.length > 0 || items.length > 0 || actions.length > 0 || msgs.length > 0 || Boolean(sp.summaryText);
-    const showMirror = hasSnapshot && (spaceViewMode === "mirror" || !hasStructured);
+    const diagText = sp.diag
+      ? `Source: ${sp.diag.source || "main"} · Child frames: ${sp.diag.childFrames ?? 0}/${sp.diag.iframeCount ?? 0}`
+      : "";
 
     return `
       <header class="app-header">
@@ -861,123 +1060,91 @@ function renderSpacesScreen(): string {
             </button>
             <div style="min-width:0">
               <div class="header-title">${esc(sp.title)}</div>
-              <div class="header-sub">${esc(acc?.alias || "Muse")} · ${showMirror ? "Live page sync" : "Space content"}</div>
+              <div class="header-sub">${esc(acc?.alias || "Muse")} · Space</div>
             </div>
           </div>
           <div class="header-actions">
-            ${sp.hasComposer || msgs.length > 0 ? `<button class="btn sm primary" id="btn-space-open-chat">💬 Go to chat</button>` : ""}
-            <button class="icon-btn" id="btn-refresh-space-detail" title="Refresh space content" aria-label="Refresh space content">
+            ${sp.hasComposer || msgs.length > 0 ? `<button class="btn sm primary" id="btn-space-open-chat">💬 Chat</button>` : ""}
+            <button class="icon-btn" id="btn-refresh-space-detail" title="Refresh Space" aria-label="Refresh Space">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             </button>
           </div>
         </div>
       </header>
-      <main class="main-scroll">
-        ${
-          hasSnapshot && hasStructured
-            ? `<div class="space-mode-pills">
-                <button class="space-mode-pill ${showMirror ? "active" : ""}" data-space-mode="mirror">🖥️ Live page</button>
-                <button class="space-mode-pill ${!showMirror ? "active" : ""}" data-space-mode="cards">📄 Text cards</button>
-              </div>`
-            : ""
-        }
-        ${
-          showMirror
-            ? `<div class="space-mirror-card">
-                <div class="space-mirror-stage" id="space-mirror-stage">
+      ${
+        hasHtml
+          ? `<div class="space-full-wrap">
+              <iframe id="space-live-iframe" class="space-full-iframe" sandbox="allow-scripts"></iframe>
+              ${
+                spaceInteracting || sectionLoading
+                  ? `<div class="space-mirror-busy"><span class="space-mirror-busy-pill">Syncing Space…</span></div>`
+                  : ""
+              }
+            </div>`
+          : hasSnapshot
+            ? `<div class="space-full-wrap" style="overflow-y:auto;-webkit-overflow-scrolling:touch">
+                <div class="space-snap-stage" id="space-mirror-stage" style="width:100%">
                   <img class="space-mirror-img" id="space-mirror-img" src="${sp.snapshotDataUrl}" alt="${esc(sp.title)}" draggable="false" />
-                  ${
-                    spaceInteracting || sectionLoading
-                      ? `<div class="space-mirror-busy"><span class="space-mirror-busy-pill">Syncing the page view…</span></div>`
-                      : ""
-                  }
                 </div>
-                <div class="space-mirror-bar">
-                  <span class="space-mirror-hint">Tap the view to control the page</span>
-                  <div class="space-mirror-controls">
-                    <button class="btn sm" id="btn-space-scroll-up" ${spaceInteracting ? "disabled" : ""}>↑ Scroll up</button>
-                    <button class="btn sm" id="btn-space-scroll-down" ${spaceInteracting ? "disabled" : ""}>↓ Scroll down</button>
-                    <button class="btn sm" id="btn-space-snap-refresh" ${spaceInteracting ? "disabled" : ""}>↻ Refresh</button>
-                  </div>
-                </div>
+                ${
+                  spaceInteracting || sectionLoading
+                    ? `<div class="space-mirror-busy"><span class="space-mirror-busy-pill">Syncing Space…</span></div>`
+                    : ""
+                }
               </div>`
-            : ""
-        }
-        ${
-          !showMirror
-            ? `${
-                tabs.length > 0
-                  ? `<div class="sub-tabs">
-                      ${tabs
-                        .map(
-                          (t) =>
-                            `<button class="sub-tab ${t.active ? "active" : ""}" data-open-space-href="${esc(t.href || "")}" data-open-space-label="${esc(t.label)}">${esc(t.label)}</button>`
-                        )
-                        .join("")}
-                    </div>`
-                  : ""
-              }
-              ${
-                actions.length > 0
-                  ? `<div class="action-pills">
-                      ${actions
-                        .slice(0, 6)
-                        .map((a) => `<button class="chip" data-space-action="${esc(a.label)}">${esc(a.label)}</button>`)
-                        .join("")}
-                    </div>`
-                  : ""
-              }
-              ${
-                items.length > 0
-                  ? `<div class="spaces-list" style="margin-bottom:12px">
-                      ${items
-                        .map(
-                          (it) => `
-                        <button class="space-card" data-open-space-href="${esc(it.href || "")}" data-open-space-label="${esc(it.title)}">
-                          <div class="space-card-meta">
-                            <div class="space-card-title">${esc(it.title)}</div>
-                            ${it.subtitle ? `<div class="space-card-sub">${esc(it.subtitle)}</div>` : ""}
-                          </div>
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
-                        </button>
-                      `
-                        )
-                        .join("")}
-                    </div>`
-                  : ""
-              }
-              ${
-                msgs.length > 0
-                  ? `<div class="card">
-                      <h2>Recent activity in this Space</h2>
-                      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-                        ${msgs
-                          .slice(-8)
+            : `<main class="main-scroll">
+                ${
+                  tabs.length > 0
+                    ? `<div class="sub-tabs">
+                        ${tabs
                           .map(
-                            (m) => `
-                          <div class="msg-row ${m.role}" style="max-width:100%">
-                            <div class="msg-sender ${m.role === "user" ? "user-side" : ""}"><span>${m.role === "user" ? "Me" : esc(acc?.alias || "Muse")}</span></div>
-                            <div class="bubble">${renderMarkdownLite(m.content)}</div>
-                          </div>
+                            (t) =>
+                              `<button class="sub-tab ${t.active ? "active" : ""}" data-open-space-href="${esc(t.href || "")}" data-open-space-label="${esc(t.label)}">${esc(t.label)}</button>`
+                          )
+                          .join("")}
+                      </div>`
+                    : ""
+                }
+                ${
+                  actions.length > 0
+                    ? `<div class="action-pills">
+                        ${actions
+                          .slice(0, 6)
+                          .map((a) => `<button class="chip" data-space-action="${esc(a.label)}">${esc(a.label)}</button>`)
+                          .join("")}
+                      </div>`
+                    : ""
+                }
+                ${
+                  items.length > 0
+                    ? `<div class="spaces-list" style="margin-bottom:12px">
+                        ${items
+                          .map(
+                            (it) => `
+                          <button class="space-card" data-open-space-href="${esc(it.href || "")}" data-open-space-label="${esc(it.title)}">
+                            <div class="space-card-meta">
+                              <div class="space-card-title">${esc(it.title)}</div>
+                              ${it.subtitle ? `<div class="space-card-sub">${esc(it.subtitle)}</div>` : ""}
+                            </div>
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
+                          </button>
                         `
                           )
                           .join("")}
-                      </div>
-                    </div>`
-                  : sp.summaryText
-                    ? `<div class="card">
-                        <h2>${esc(sp.title)}</h2>
-                        <div class="summary-pre">${esc(sp.summaryText)}</div>
                       </div>`
-                    : `<div class="card">
-                        <h2>${esc(sp.title)}</h2>
-                        <p style="margin-bottom:10px">${sp.hasCrossOriginIframe ? "This Space is an interactive mini web page generated by Muse (embedded isolated canvas). Update to the latest version on the macOS desktop to enable “Live page sync”, or view it directly on the desktop." : "This Space has no readable text yet. Tap ↻ at the top right to refresh, or view it on the desktop."}</p>
-                        <button class="btn sm" id="btn-spaces-focus-desktop">🖥️ Show on desktop</button>
-                      </div>`
-              }`
-            : ""
-        }
-      </main>
+                    : ""
+                }
+                <div class="card">
+                  <h2>${esc(sp.title)}</h2>
+                  <p style="margin-bottom:10px">This Space is still loading on the desktop. Tap below to sync again, or open it on the desktop first.</p>
+                  ${diagText ? `<p style="font-size:11px;color:var(--text-muted);margin-bottom:10px">${esc(diagText)}</p>` : ""}
+                  <div style="display:flex;gap:8px">
+                    <button class="btn primary sm" id="btn-refresh-space-empty" style="flex:1">↻ Sync again</button>
+                    <button class="btn sm" id="btn-spaces-focus-desktop" style="flex:1">🖥️ Show on desktop</button>
+                  </div>
+                </div>
+              </main>`
+      }
       ${renderBottomTabBar()}
       ${renderAccountSwitcherSheet()}
     `;
@@ -1495,6 +1662,10 @@ function schedulePolling(): void {
     if (viewMode === "account_chat" && openAccountId) {
       void fetchAccountChat(openAccountId, true);
       if (tick % 4 === 0) void fetchSnapshot(true);
+    } else if (viewMode === "spaces" && openAccountId && mobileMirrorSupported !== false && !mobileMirrorBusy && !mobileMirrorInFlight) {
+      if (tick % 2 === 0) {
+        void runMobileMirror(openAccountId, "refresh", undefined, true);
+      }
     } else if (viewMode === "group_chat" && openGroupId) {
       void fetchGroupDetail(openGroupId, true);
     } else {
@@ -1543,7 +1714,11 @@ function switchToAccount(id: string): void {
   activeSpaceDetail = null;
   if (viewMode === "spaces") {
     render(false);
-    void fetchSpacesList(id, false);
+    if (mobileMirrorSupported !== false) {
+      void runMobileMirror(id, "openSpaces");
+    } else {
+      void fetchSpacesList(id, false);
+    }
     return;
   }
   if (viewMode === "account_settings") {
@@ -1555,6 +1730,92 @@ function switchToAccount(id: string): void {
   lastRenderedChatFp = "";
   render(true);
   void fetchAccountChat(id, false);
+}
+
+async function runMobileMirror(
+  accountId: string,
+  action: "openSpaces" | "tap" | "scroll" | "refresh" | "back" | "reload",
+  extra?: { rx?: number; ry?: number; deltaY?: number },
+  silent = false
+): Promise<void> {
+  if (!transport) return;
+  if (silent && (mobileMirrorBusy || mobileMirrorInFlight)) return;
+  if (mobileMirrorFollowupTimer) {
+    window.clearTimeout(mobileMirrorFollowupTimer);
+    mobileMirrorFollowupTimer = null;
+  }
+  const seq = ++mobileMirrorSeq;
+  const setBusy = (on: boolean) => {
+    mobileMirrorBusy = on;
+    const el = document.getElementById("mobile-mirror-busy");
+    if (el) el.style.display = on ? "block" : "none";
+  };
+  mobileMirrorInFlight = true;
+  if (!silent) setBusy(true);
+  try {
+    const prev = mobileMirrorCache.get(accountId);
+    const timeoutMs = action === "openSpaces" || action === "reload" ? 18000 : 11000;
+    const data = await transport.rpc<RelayMobileMirrorData>(
+      "relay.mobileMirror",
+      {
+        accountId,
+        action,
+        rx: extra?.rx,
+        ry: extra?.ry,
+        deltaY: extra?.deltaY,
+        lastHash: action === "refresh" ? prev?.frameHash : undefined,
+      },
+      timeoutMs
+    );
+    mobileMirrorSupported = true;
+    // Ignore stale silent poll if a newer interactive tap/scroll was issued
+    if (silent && seq < mobileMirrorSeq) return;
+    if (data.unchanged && prev) {
+      mobileMirrorCache.set(accountId, { ...prev, title: data.title || prev.title, url: data.url || prev.url });
+      return;
+    }
+    const hadImg = Boolean(prev?.snapshotDataUrl);
+    const merged: RelayMobileMirrorData = data.snapshotDataUrl
+      ? data
+      : { ...data, snapshotDataUrl: prev?.snapshotDataUrl, frameHash: data.frameHash || prev?.frameHash };
+    mobileMirrorCache.set(accountId, merged);
+    if (!silent && seq === mobileMirrorSeq) setBusy(false);
+    if (viewMode === "spaces" && openAccountId === accountId) {
+      const img = document.getElementById("mobile-mirror-img") as HTMLImageElement | null;
+      if (img && hadImg && merged.snapshotDataUrl) {
+        img.style.transition = "";
+        img.style.transform = "";
+        img.src = merged.snapshotDataUrl;
+      } else {
+        render(false);
+      }
+    }
+    if (action === "tap" || action === "openSpaces" || action === "back") {
+      mobileMirrorFollowupTimer = window.setTimeout(() => {
+        mobileMirrorFollowupTimer = null;
+        if (viewMode === "spaces" && openAccountId === accountId && !mobileMirrorBusy && !mobileMirrorInFlight) {
+          void runMobileMirror(accountId, "refresh", undefined, true);
+        }
+      }, 950);
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/未知 Relay 指令|unknown/i.test(msg)) {
+      mobileMirrorSupported = false;
+      if (viewMode === "spaces" && openAccountId === accountId) {
+        if (seq === mobileMirrorSeq) setBusy(false);
+        render(false);
+        void fetchSpacesList(accountId, false);
+      }
+    } else if (!silent && seq === mobileMirrorSeq) {
+      showToast(msg || "Space sync timed out — please try again");
+    }
+  } finally {
+    if (seq === mobileMirrorSeq) {
+      mobileMirrorInFlight = false;
+      if (!silent) setBusy(false);
+    }
+  }
 }
 
 async function fetchThreads(accountId: string, silent = true): Promise<void> {
@@ -1601,16 +1862,16 @@ async function openSpaceNow(href: string, label: string): Promise<void> {
   if (!transport || !openAccountId) return;
   const targetId = openAccountId;
   sectionLoading = true;
-  showToast(label ? `Opening “${label}”…` : "Syncing the current Space page…", 1600);
+  spaceViewMode = "native";
+  showToast(label ? `Opening “${label}”…` : "Syncing the current Space…", 1600);
   if (activeSpaceDetail) render(false);
   try {
     const detail = await transport.rpc<RelaySpaceDetailData>(
       "relay.openSpace",
-      { accountId: targetId, href: href || undefined, label: label || undefined },
-      28000
+      { accountId: targetId, href: href || undefined, label: label || undefined, wantSnapshot: false },
+      30000
     );
     activeSpaceDetail = detail;
-    if (detail.snapshotDataUrl) spaceViewMode = "mirror";
     if (detail.messages && detail.messages.length > 0) {
       chatCache.set(targetId, {
         accountId: targetId,
@@ -1630,8 +1891,8 @@ async function openSpaceNow(href: string, label: string): Promise<void> {
 }
 
 async function interactSpaceNow(
-  action: "tap" | "scroll" | "refresh",
-  extra?: { rx?: number; ry?: number; deltaY?: number }
+  action: "tap" | "scroll" | "refresh" | "clickAct" | "snapshot",
+  extra?: { rx?: number; ry?: number; deltaY?: number; actId?: string; label?: string; wantSnapshot?: boolean }
 ): Promise<void> {
   if (!transport || !openAccountId || !activeSpaceDetail || spaceInteracting) return;
   const targetId = openAccountId;
@@ -1650,8 +1911,11 @@ async function interactSpaceNow(
         rx: extra?.rx,
         ry: extra?.ry,
         deltaY: extra?.deltaY,
+        actId: extra?.actId,
+        label: extra?.label,
+        wantSnapshot: extra?.wantSnapshot ?? (spaceViewMode === "snapshot" || action === "snapshot"),
       },
-      24000
+      26000
     );
     activeSpaceDetail = detail;
     if (detail.messages && detail.messages.length > 0) {
@@ -1738,7 +2002,13 @@ function navigateTab(tab: ViewMode): void {
     activeSpaceDetail = null;
     viewMode = "spaces";
     render(false);
-    if (openAccountId) void fetchSpacesList(openAccountId, false);
+    if (openAccountId) {
+      if (mobileMirrorSupported !== false) {
+        void runMobileMirror(openAccountId, "openSpaces");
+      } else {
+        void fetchSpacesList(openAccountId, false);
+      }
+    }
     return;
   }
   if (tab === "account_settings") {
@@ -1937,23 +2207,166 @@ function bindEvents(): void {
       void interactSpaceNow("refresh");
     }
   });
-  document.getElementById("btn-space-snap-refresh")?.addEventListener("click", () => {
-    void interactSpaceNow("refresh");
+  document.getElementById("btn-refresh-space-empty")?.addEventListener("click", () => {
+    if (activeSpaceDetail) {
+      void openSpaceNow(activeSpaceDetail.url || "", activeSpaceDetail.title || "");
+    }
   });
-  document.getElementById("btn-space-scroll-up")?.addEventListener("click", () => {
-    void interactSpaceNow("scroll", { deltaY: -440 });
-  });
-  document.getElementById("btn-space-scroll-down")?.addEventListener("click", () => {
-    void interactSpaceNow("scroll", { deltaY: 440 });
-  });
-  document.querySelectorAll<HTMLElement>("[data-space-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const m = btn.dataset.spaceMode;
-      if (m === "mirror" || m === "cards") {
-        spaceViewMode = m;
+  document.getElementById("btn-toggle-space-view")?.addEventListener("click", () => {
+    if (!activeSpaceDetail) return;
+    if (spaceViewMode === "snapshot") {
+      spaceViewMode = "native";
+      render(false);
+    } else {
+      spaceViewMode = "snapshot";
+      if (!activeSpaceDetail.snapshotDataUrl) {
+        void interactSpaceNow("snapshot", { wantSnapshot: true });
+      } else {
         render(false);
       }
+    }
+  });
+  document.getElementById("btn-mirror-back")?.addEventListener("click", () => {
+    if (openAccountId) void runMobileMirror(openAccountId, "back");
+  });
+  document.getElementById("btn-mirror-refresh")?.addEventListener("click", () => {
+    if (openAccountId) void runMobileMirror(openAccountId, "reload");
+  });
+  const mirrorStage = document.getElementById("mobile-mirror-stage");
+  if (mirrorStage) {
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchActive = false;
+    let lastTouchAt = 0;
+    const calcRel = (clientX: number, clientY: number) => {
+      const img = document.getElementById("mobile-mirror-img");
+      const rect = (img || mirrorStage).getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 20) return null;
+      return {
+        rx: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+        ry: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+        rect,
+      };
+    };
+    const showRipple = (clientX: number, clientY: number) => {
+      const sRect = mirrorStage.getBoundingClientRect();
+      const dot = document.createElement("span");
+      dot.className = "space-tap-dot";
+      dot.style.left = `${clientX - sRect.left}px`;
+      dot.style.top = `${clientY - sRect.top}px`;
+      mirrorStage.appendChild(dot);
+      window.setTimeout(() => dot.remove(), 420);
+    };
+    mirrorStage.addEventListener(
+      "touchstart",
+      (ev) => {
+        if (ev.touches.length !== 1) return;
+        touchActive = true;
+        touchStartX = ev.touches[0].clientX;
+        touchStartY = ev.touches[0].clientY;
+        const img = document.getElementById("mobile-mirror-img");
+        if (img) img.style.transition = "none";
+      },
+      { passive: true }
+    );
+    mirrorStage.addEventListener(
+      "touchmove",
+      (ev) => {
+        if (!touchActive || ev.touches.length !== 1) return;
+        ev.preventDefault();
+        const dy = ev.touches[0].clientY - touchStartY;
+        const dx = ev.touches[0].clientX - touchStartX;
+        if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) {
+          const img = document.getElementById("mobile-mirror-img");
+          if (img) {
+            const shift = Math.max(-68, Math.min(68, Math.round(dy * 0.35)));
+            img.style.transform = `translateY(${shift}px)`;
+          }
+        }
+      },
+      { passive: false }
+    );
+    mirrorStage.addEventListener("touchend", (ev) => {
+      if (!touchActive || !openAccountId) return;
+      touchActive = false;
+      lastTouchAt = Date.now();
+      const img = document.getElementById("mobile-mirror-img");
+      const t = ev.changedTouches[0];
+      if (!t) {
+        if (img) {
+          img.style.transition = "transform 160ms ease";
+          img.style.transform = "";
+        }
+        return;
+      }
+      const dx = t.clientX - touchStartX;
+      const dy = t.clientY - touchStartY;
+      const rel = calcRel(t.clientX, t.clientY);
+      if (!rel) {
+        if (img) {
+          img.style.transition = "transform 160ms ease";
+          img.style.transform = "";
+        }
+        return;
+      }
+      if (Math.abs(dy) >= 20 && Math.abs(dy) >= Math.abs(dx)) {
+        const scrollDelta = Math.round(-dy * 1.8);
+        if (img) {
+          img.style.transition = "transform 180ms ease";
+          img.style.transform = "";
+        }
+        void runMobileMirror(openAccountId, "scroll", { rx: rel.rx, ry: rel.ry, deltaY: scrollDelta });
+      } else {
+        if (img) {
+          img.style.transition = "transform 120ms ease";
+          img.style.transform = "";
+        }
+        if (Math.hypot(dx, dy) < 18) {
+          showRipple(t.clientX, t.clientY);
+          void runMobileMirror(openAccountId, "tap", { rx: rel.rx, ry: rel.ry });
+        }
+      }
     });
+    mirrorStage.addEventListener("click", (ev) => {
+      if (Date.now() - lastTouchAt < 500 || !openAccountId) return;
+      const rel = calcRel(ev.clientX, ev.clientY);
+      if (!rel) return;
+      showRipple(ev.clientX, ev.clientY);
+      void runMobileMirror(openAccountId, "tap", { rx: rel.rx, ry: rel.ry });
+    });
+    let wheelTimer: number | null = null;
+    let wheelAccum = 0;
+    mirrorStage.addEventListener(
+      "wheel",
+      (ev) => {
+        ev.preventDefault();
+        if (!openAccountId) return;
+        wheelAccum += ev.deltaY;
+        const rel = calcRel(ev.clientX, ev.clientY) || { rx: 0.5, ry: 0.5 };
+        if (wheelTimer) window.clearTimeout(wheelTimer);
+        wheelTimer = window.setTimeout(() => {
+          const dy = Math.round(wheelAccum);
+          wheelAccum = 0;
+          if (openAccountId && Math.abs(dy) >= 10) {
+            void runMobileMirror(openAccountId, "scroll", { rx: rel.rx, ry: rel.ry, deltaY: dy });
+          }
+        }, 120);
+      },
+      { passive: false }
+    );
+  }
+  const liveSpaceFrame = document.getElementById("space-live-iframe") as HTMLIFrameElement | null;
+  if (liveSpaceFrame && activeSpaceDetail && activeSpaceDetail.spaceHtml) {
+    liveSpaceFrame.srcdoc = buildSpaceSrcDoc(activeSpaceDetail);
+  }
+  document.getElementById("btn-space-snap-refresh")?.addEventListener("click", () => {
+    void interactSpaceNow("snapshot", { wantSnapshot: true });
+  });
+  document.getElementById("btn-space-scroll-up")?.addEventListener("click", () => {
+    void interactSpaceNow("scroll", { deltaY: -440, wantSnapshot: true });
+  });
+  document.getElementById("btn-space-scroll-down")?.addEventListener("click", () => {
+    void interactSpaceNow("scroll", { deltaY: 440, wantSnapshot: true });
   });
   document.getElementById("space-mirror-stage")?.addEventListener("click", (ev) => {
     if (spaceInteracting) return;
@@ -1970,7 +2383,7 @@ function bindEvents(): void {
     dot.style.top = `${ry * 100}%`;
     stage.appendChild(dot);
     window.setTimeout(() => dot.remove(), 480);
-    void interactSpaceNow("tap", { rx, ry });
+    void interactSpaceNow("tap", { rx, ry, wantSnapshot: true });
   });
   document.getElementById("btn-space-open-chat")?.addEventListener("click", () => {
     viewMode = "account_chat";
@@ -2287,9 +2700,34 @@ function bindEvents(): void {
   });
 }
 
+window.addEventListener("message", (ev) => {
+  const data = ev.data as { type?: string; actId?: string; label?: string } | null;
+  if (!data || data.type !== "__muse_phone_space_act__") return;
+  if (viewMode !== "spaces" || !activeSpaceDetail || spaceInteracting) return;
+  void interactSpaceNow("clickAct", {
+    actId: typeof data.actId === "string" ? data.actId : "",
+    label: typeof data.label === "string" ? data.label : "",
+    wantSnapshot: false,
+  });
+});
+
 if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
+  let swReloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (swReloaded) return;
+    swReloaded = true;
+    window.location.reload();
+  });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((reg) => {
+        void reg.update().catch(() => {});
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) void reg.update().catch(() => {});
+        });
+      })
+      .catch(() => {});
   });
 }
 

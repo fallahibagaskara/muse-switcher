@@ -13,20 +13,33 @@ pub const BACKGROUND_RAF_INIT_JS: &str = r####"  (() => {
       window.requestAnimationFrame = (cb) => {
         if (typeof cb !== 'function') return 0;
         const id = nextId++;
-        if (document.visibilityState !== 'hidden') {
-          const nid = origRaf((ts) => { natives.delete(id); cb(ts); });
-          natives.set(id, nid);
+        if (document.visibilityState === 'hidden') {
+          const tid = setTimeout(() => { timers.delete(id); cb(performance.now()); }, 32);
+          timers.set(id, tid);
           return id;
         }
-        const tid = setTimeout(() => { timers.delete(id); cb(performance.now()); }, 32);
+        let fired = false;
+        const run = (ts) => {
+          if (fired) return;
+          fired = true;
+          const t = timers.get(id);
+          if (t !== undefined) { clearTimeout(t); timers.delete(id); }
+          const n = natives.get(id);
+          if (n !== undefined) { natives.delete(id); if (origCancel) origCancel(n); }
+          cb(ts);
+        };
+        const tid = setTimeout(() => run(performance.now()), 64);
         timers.set(id, tid);
+        const nid = origRaf((ts) => run(ts));
+        natives.set(id, nid);
         return id;
       };
       window.cancelAnimationFrame = (id) => {
         if (timers.has(id)) {
           clearTimeout(timers.get(id));
           timers.delete(id);
-        } else if (natives.has(id)) {
+        }
+        if (natives.has(id)) {
           const nid = natives.get(id);
           natives.delete(id);
           if (origCancel) origCancel(nid);
@@ -717,6 +730,59 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           } catch (_) {}
         }, true);
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { const b = document.getElementById('__muse_slash_palette__'); if (b) b.style.display = 'none'; } }, true);
+      }
+
+      if (!window.__museChildSpaceListenerInstalled) {
+        window.__museChildSpaceListenerInstalled = true;
+        window.__museChildSpaces = {};
+        window.__museLatestChildSpace = null;
+        window.__museClearChildSpaces = () => {
+          window.__museChildSpaces = {};
+          window.__museLatestChildSpace = null;
+        };
+        window.addEventListener('message', (ev) => {
+          try {
+            const d = ev && ev.data;
+            if (!d || typeof d !== 'object' || d.type !== '__muse_space_child_payload__') return;
+            let slot = typeof d.slot === 'number' && d.slot >= 0 ? d.slot : -1;
+            if (slot < 0 && ev.source) {
+              const frames = Array.from(document.querySelectorAll('iframe'));
+              for (let i = 0; i < frames.length; i++) {
+                try {
+                  if (frames[i].contentWindow === ev.source) {
+                    const attr = frames[i].getAttribute('data-muse-frame-slot');
+                    slot = attr !== null && attr !== '' ? Number(attr) : i;
+                    break;
+                  }
+                } catch (_) {}
+              }
+            }
+            const entry = {
+              slot,
+              url: String(d.url || ''),
+              baseUrl: String(d.baseUrl || d.url || ''),
+              title: String(d.title || ''),
+              html: String(d.html || ''),
+              css: String(d.css || ''),
+              links: Array.isArray(d.links) ? d.links.slice(0, 12) : [],
+              htmlClass: String(d.htmlClass || ''),
+              htmlTheme: String(d.htmlTheme || ''),
+              htmlStyle: String(d.htmlStyle || ''),
+              bodyBg: String(d.bodyBg || ''),
+              bodyColor: String(d.bodyColor || ''),
+              visibleTextLen: Number(d.visibleTextLen || d.textLen || 0),
+              hasVisual: Boolean(d.hasVisual),
+              summaryText: String(d.summaryText || ''),
+              height: Number(d.height || 0),
+              ts: Number(d.ts || Date.now()),
+            };
+            const key = slot >= 0 ? ('slot_' + slot) : ('url_' + (entry.url || 'child'));
+            window.__museChildSpaces[key] = entry;
+            if (entry.visibleTextLen >= 6 || entry.html.length >= 160) {
+              window.__museLatestChildSpace = entry;
+            }
+          } catch (_) {}
+        });
       }
     } catch (_) {}
   })();"####;
@@ -2837,14 +2903,24 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
     }
     for (const row of parsedRows) {
       if (row.kind) continue;
+      if (row.inDialogOrDrawer) {
+        const dlg = row.el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]');
+        const dlgHead = dlg ? cleanLine((dlg.innerText || '').slice(0, 120)) : '';
+        if (SIDE_HEADING_RE.test(dlgHead) && !SPACE_HEADING_RE.test(dlgHead)) row.kind = 'side_chat';
+        else row.kind = 'space';
+        continue;
+      }
       if (mainRailLeft !== null) {
-        if (Math.abs(row.r.left - mainRailLeft) <= 44 && !row.inDialogOrDrawer) { row.kind = 'space'; continue; }
-        if (row.r.left > mainRailLeft + 56) { row.kind = 'side_chat'; continue; }
+        if (Math.abs(row.r.left - mainRailLeft) <= 48) { row.kind = 'space'; continue; }
+        if (row.r.left > mainRailLeft + 60) {
+          const st = colStats.get(row.colBucket);
+          row.kind = (st && st.side_chat > 0) ? 'side_chat' : 'space';
+          continue;
+        }
       }
       const st = colStats.get(row.colBucket);
-      if (st && st.space > 0 && st.side_chat === 0) row.kind = 'space';
-      else if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
-      else row.kind = 'side_chat';
+      if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
+      else row.kind = 'space';
     }
     parsedRows.sort((a, b) => (a.colBucket !== b.colBucket ? a.colBucket - b.colBucket : a.r.top - b.r.top));
 
@@ -3268,6 +3344,290 @@ pub fn build_relay_scroll_space_js(x: f64, y: f64, delta_y: f64) -> String {
     }}
     scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
     return JSON.stringify({{ ok: true, method: 'dom_scroll' }});
+  }} catch (err) {{
+    return JSON.stringify({{ ok: false, error: String(err && (err.message || err)) }});
+  }}
+}})();"####
+  )
+}
+
+pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
+  try {
+    const winW = window.innerWidth || 1000;
+    const winH = window.innerHeight || 800;
+    const isVis = (el, minW = 16, minH = 16) => {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < minW || r.height < minH) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+      } catch (_) {}
+      return true;
+    };
+    const isHiddenNode = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'LINK' || tag === 'META') return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.02) return true;
+        const r = el.getBoundingClientRect();
+        const cls = typeof el.className === 'string' ? el.className : '';
+        if (/\bsr-only\b/.test(cls)) return true;
+        if (r.width <= 2 && r.height <= 2 && (st.overflow === 'hidden' || st.clip === 'rect(0px, 0px, 0px, 0px)' || (st.clipPath && st.clipPath.includes('50%')))) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    };
+    const clean = (s) => String(s || '').replace(/\[\[hatch_widget:[^\]]+\]\]/gi, '').replace(/\s+/g, ' ').trim();
+
+    const findAllIframes = (rootNode) => {
+      const found = [];
+      const walk = (node) => {
+        if (!node || !node.querySelectorAll) return;
+        for (const f of node.querySelectorAll('iframe')) found.push(f);
+        for (const el of node.querySelectorAll('*')) {
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      };
+      walk(rootNode);
+      return found;
+    };
+
+    let iframeCount = 0;
+    let sameOriginIframe = null;
+    let srcdocHtml = '';
+    for (const f of findAllIframes(document).filter((el) => isVis(el, 160, 120))) {
+      iframeCount++;
+      const sd = (f.getAttribute('srcdoc') || '').trim();
+      if (sd.length >= 120 && !srcdocHtml) srcdocHtml = sd.slice(0, 220000);
+      try {
+        if (f.contentDocument && f.contentDocument.body && (f.contentDocument.body.innerText || '').trim().length > 10) {
+          sameOriginIframe = f;
+        }
+      } catch (_) {}
+    }
+
+    let leftRailRight = 0;
+    for (const el of document.querySelectorAll('aside, nav, [role="navigation"], body > div, #__next > div, div')) {
+      if (!isVis(el, 36, Math.round(winH * 0.55))) continue;
+      const r = el.getBoundingClientRect();
+      if (r.left <= 12 && r.right >= 40 && r.right <= Math.min(300, winW * 0.34) && r.height >= winH * 0.58) {
+        if (el.querySelectorAll('a, button, [role="button"], svg').length >= 3) {
+          leftRailRight = Math.max(leftRailRight, Math.round(r.right));
+        }
+      }
+    }
+
+    const collectLinksFromDoc = (doc, baseHref) => {
+      const out = [];
+      const seen = new Set();
+      for (const lk of doc.querySelectorAll('link[rel~="stylesheet"][href]')) {
+        try {
+          const u = new URL(lk.getAttribute('href') || '', baseHref);
+          if ((u.protocol === 'https:' || u.protocol === 'http:') && !seen.has(u.href)) {
+            seen.add(u.href);
+            out.push(u.href);
+            if (out.length >= 16) break;
+          }
+        } catch (_) {}
+      }
+      return out;
+    };
+
+    const collectCssFromDoc = (doc) => {
+      const chunks = [];
+      let total = 0;
+      const MAX_CSS = 150000;
+      const appendCss = (raw) => {
+        if (!raw || total >= MAX_CSS) return;
+        const cleaned = raw.replace(/@font-face\s*\{[^}]*data:[^}]*\}/gi, '');
+        if (!cleaned) return;
+        if (total + cleaned.length > MAX_CSS) { chunks.push(cleaned.slice(0, MAX_CSS - total)); total = MAX_CSS; }
+        else { chunks.push(cleaned); total += cleaned.length; }
+      };
+      for (const st of doc.querySelectorAll('style')) {
+        appendCss((st.textContent || '').trim());
+        if (total >= MAX_CSS) break;
+      }
+      if (total < MAX_CSS) {
+        try {
+          for (const sheet of Array.from(doc.styleSheets || [])) {
+            if (sheet.ownerNode && sheet.ownerNode.tagName === 'STYLE') continue;
+            try {
+              const rules = Array.from(sheet.cssRules || []).map((r) => r.cssText).join('\n');
+              appendCss(rules);
+              if (total >= MAX_CSS) break;
+            } catch (_) {}
+          }
+        } catch (_) {}
+      }
+      return chunks.join('\n');
+    };
+
+    let sourceDoc = document;
+    let sourceBaseUrl = location.href;
+    let targetRoot = null;
+    let sourceKind = 'main';
+    if (sameOriginIframe && sameOriginIframe.contentDocument && sameOriginIframe.contentDocument.body) {
+      sourceDoc = sameOriginIframe.contentDocument;
+      sourceBaseUrl = sameOriginIframe.src || location.href;
+      targetRoot = sourceDoc.body;
+      sourceKind = 'same_origin_iframe';
+    } else {
+      const openSpaceDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+        .filter((d) => isVis(d, Math.round(winW * 0.42), Math.round(winH * 0.45)))
+        .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height))[0];
+      if (openSpaceDialog) {
+        targetRoot = openSpaceDialog;
+        sourceKind = 'dialog';
+      } else {
+        const mainEl = document.querySelector('main, [role="main"]');
+        if (mainEl && isVis(mainEl, 240, 200) && mainEl.getBoundingClientRect().left >= Math.max(0, leftRailRight - 12)) {
+          targetRoot = mainEl;
+        } else {
+          const cands = Array.from(document.querySelectorAll('main, [role="main"], section, div'))
+            .filter((el) => {
+              if (!isVis(el, 260, Math.round(winH * 0.45))) return false;
+              const r = el.getBoundingClientRect();
+              return r.left >= Math.max(36, leftRailRight - 10) && r.width >= winW * 0.42 && r.height >= winH * 0.45;
+            })
+            .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height));
+          targetRoot = cands[0] || mainEl || document.body;
+        }
+      }
+    }
+
+    let html = '', css = '', links = [], textLen = 0, visibleTextLen = 0, hasVisual = false, summaryText = '', bodyBg = '', bodyColor = '', htmlClass = '', htmlTheme = '', htmlStyle = '';
+    if (targetRoot) {
+      const hiddenMarked = [];
+      const railMarked = [];
+      let idx = 0;
+      for (const el of targetRoot.querySelectorAll('*')) {
+        if (isHiddenNode(el)) {
+          el.setAttribute('data-muse-strip-hidden', '1');
+          hiddenMarked.push(el);
+          continue;
+        }
+        if (sourceKind === 'main' && leftRailRight > 0) {
+          const er = el.getBoundingClientRect();
+          if (er.width > 0 && er.right <= leftRailRight + 6) {
+            el.setAttribute('data-muse-strip-rail', '1');
+            railMarked.push(el);
+            continue;
+          }
+        }
+        if (el.matches('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input[type="checkbox"], input[type="radio"], summary, [tabindex="0"]')) {
+          el.setAttribute('data-muse-act-id', 'mf_' + (idx++));
+        }
+      }
+      const clone = targetRoot.cloneNode(true);
+      for (const el of hiddenMarked) el.removeAttribute('data-muse-strip-hidden');
+      for (const el of railMarked) el.removeAttribute('data-muse-strip-rail');
+      for (const bad of clone.querySelectorAll('[data-muse-strip-hidden="1"], [data-muse-strip-rail="1"], script, noscript, template, iframe, object, embed')) bad.remove();
+      if (targetRoot === document.body) {
+        for (const nav of clone.querySelectorAll('aside, nav, [role="navigation"]')) nav.remove();
+      }
+      try {
+        const tw = sourceDoc.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+        let tn;
+        while ((tn = tw.nextNode())) {
+          if (tn.nodeValue && tn.nodeValue.includes('[[hatch_widget:')) {
+            tn.nodeValue = tn.nodeValue.replace(/\[\[hatch_widget:[^\]]+\]\]/gi, '').trim();
+          }
+        }
+      } catch (_) {}
+      for (const el of clone.querySelectorAll('*')) {
+        for (const attr of Array.from(el.attributes || [])) {
+          if (/^on/i.test(attr.name) || attr.name === 'data-muse-strip-hidden' || attr.name === 'data-muse-strip-rail') el.removeAttribute(attr.name);
+        }
+      }
+      const visText = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      textLen = visText.length;
+      visibleTextLen = visText.length;
+      hasVisual = Boolean(clone.querySelector('svg, img, table, article, section, [role="grid"], [role="list"], h1, h2, h3'));
+      summaryText = (clone.textContent || '').split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 32).join('\n').slice(0, 1800);
+      if (clone.innerHTML.length > 180000) {
+        while (clone.children.length > 1 && clone.innerHTML.length > 175000) clone.removeChild(clone.lastElementChild);
+      }
+      html = (clone.innerHTML || '').trim();
+      css = collectCssFromDoc(sourceDoc);
+      links = collectLinksFromDoc(sourceDoc, sourceBaseUrl);
+      const docHtml = sourceDoc.documentElement;
+      htmlClass = (docHtml && typeof docHtml.className === 'string') ? docHtml.className : '';
+      htmlTheme = (docHtml && (docHtml.getAttribute('data-theme') || docHtml.getAttribute('data-color-scheme'))) || '';
+      htmlStyle = (docHtml && docHtml.getAttribute('style')) || '';
+      try {
+        bodyBg = getComputedStyle(targetRoot).backgroundColor || getComputedStyle(sourceDoc.body).backgroundColor || '';
+        bodyColor = getComputedStyle(targetRoot).color || getComputedStyle(sourceDoc.body).color || '';
+      } catch (_) {}
+    }
+
+    const isChatLike = sourceKind === 'main' && Boolean(
+      targetRoot &&
+      (
+        /^\s*(?:助手消息：|用户消息：)/.test((targetRoot.textContent || '').trim()) ||
+        (targetRoot.querySelector('textarea, [contenteditable="true"]') && iframeCount > 0)
+      )
+    );
+
+    return JSON.stringify({
+      ok: true,
+      sourceKind: srcdocHtml.length >= 120 ? 'srcdoc_iframe' : sourceKind,
+      iframeCount,
+      srcdocHtml,
+      isChatLike,
+      leftRailRight,
+      textLen: srcdocHtml.length >= 120 ? srcdocHtml.length : textLen,
+      visibleTextLen: srcdocHtml.length >= 120 ? srcdocHtml.length : (isChatLike ? 0 : visibleTextLen),
+      hasVisual,
+      html: srcdocHtml.length >= 120 ? srcdocHtml : (isChatLike ? '' : html),
+      css: srcdocHtml.length >= 120 ? '' : css,
+      links: srcdocHtml.length >= 120 ? [] : links,
+      isFullDoc: srcdocHtml.length >= 120,
+      baseUrl: sourceBaseUrl,
+      htmlClass,
+      htmlTheme,
+      htmlStyle,
+      bodyBg,
+      bodyColor,
+      summaryText,
+      url: location.href,
+    });
+  } catch (err) {
+    return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+  }
+})();"####;
+
+pub fn build_relay_click_act_js(act_id: &str, label: &str) -> String {
+  let id_json = serde_json::to_string(act_id).unwrap_or_else(|_| "\"\"".into());
+  let lbl_json = serde_json::to_string(label).unwrap_or_else(|_| "\"\"".into());
+  format!(
+    r####"(() => {{
+  try {{
+    const actId = {id_json}.trim();
+    const label = {lbl_json}.trim().toLowerCase();
+    const tryDoc = (doc) => {{
+      if (!doc) return false;
+      let hit = actId ? doc.querySelector('[data-muse-act-id="' + actId.replace(/"/g, '') + '"]') : null;
+      if (!hit && label) {{
+        const els = Array.from(doc.querySelectorAll('a, button, [role="button"], [role="tab"], [role="switch"], label'));
+        hit = els.find((el) => String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase() === label)
+          || els.find((el) => String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase().includes(label));
+      }}
+      if (!hit) return false;
+      const toggle = hit.matches('input[type="checkbox"], [role="switch"]') ? hit : hit.querySelector('input[type="checkbox"], [role="switch"]');
+      if (toggle) toggle.click();
+      else hit.click();
+      return true;
+    }};
+    if (tryDoc(document)) return JSON.stringify({{ ok: true, method: 'main_act' }});
+    for (const f of document.querySelectorAll('iframe')) {{
+      try {{ if (tryDoc(f.contentDocument)) return JSON.stringify({{ ok: true, method: 'same_origin_iframe_act' }}); }} catch (_) {{}}
+    }}
+    return JSON.stringify({{ ok: false, error: 'No matching interactive element found' }});
   }} catch (err) {{
     return JSON.stringify({{ ok: false, error: String(err && (err.message || err)) }});
   }}

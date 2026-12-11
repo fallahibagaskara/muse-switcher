@@ -41,20 +41,34 @@ enum MuseScripts {
       window.requestAnimationFrame = (cb) => {
         if (typeof cb !== 'function') return 0;
         const id = nextId++;
-        if (document.visibilityState !== 'hidden') {
-          const nid = origRaf((ts) => { natives.delete(id); cb(ts); });
-          natives.set(id, nid);
+        if (document.visibilityState === 'hidden') {
+          const tid = setTimeout(() => { timers.delete(id); cb(performance.now()); }, 32);
+          timers.set(id, tid);
           return id;
         }
-        const tid = setTimeout(() => { timers.delete(id); cb(performance.now()); }, 32);
+        // Race native rAF with a 64ms watchdog timer so occluded WKWebViews / child iframes never stall!
+        let fired = false;
+        const run = (ts) => {
+          if (fired) return;
+          fired = true;
+          const t = timers.get(id);
+          if (t !== undefined) { clearTimeout(t); timers.delete(id); }
+          const n = natives.get(id);
+          if (n !== undefined) { natives.delete(id); if (origCancel) origCancel(n); }
+          cb(ts);
+        };
+        const tid = setTimeout(() => run(performance.now()), 64);
         timers.set(id, tid);
+        const nid = origRaf((ts) => run(ts));
+        natives.set(id, nid);
         return id;
       };
       window.cancelAnimationFrame = (id) => {
         if (timers.has(id)) {
           clearTimeout(timers.get(id));
           timers.delete(id);
-        } else if (natives.has(id)) {
+        }
+        if (natives.has(id)) {
           const nid = natives.get(id);
           natives.delete(id);
           if (origCancel) origCancel(nid);
@@ -753,6 +767,60 @@ enum MuseScripts {
           } catch (_) {}
         }, true);
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { const b = document.getElementById('__muse_slash_palette__'); if (b) b.style.display = 'none'; } }, true);
+      }
+
+      // Main-frame receiver for child Space iframes (works for cross-origin, sandboxed & nested iframes)
+      if (!window.__museChildSpaceListenerInstalled) {
+        window.__museChildSpaceListenerInstalled = true;
+        window.__museChildSpaces = {};
+        window.__museLatestChildSpace = null;
+        window.__museClearChildSpaces = () => {
+          window.__museChildSpaces = {};
+          window.__museLatestChildSpace = null;
+        };
+        window.addEventListener('message', (ev) => {
+          try {
+            const d = ev && ev.data;
+            if (!d || typeof d !== 'object' || d.type !== '__muse_space_child_payload__') return;
+            let slot = typeof d.slot === 'number' && d.slot >= 0 ? d.slot : -1;
+            if (slot < 0 && ev.source) {
+              const frames = Array.from(document.querySelectorAll('iframe'));
+              for (let i = 0; i < frames.length; i++) {
+                try {
+                  if (frames[i].contentWindow === ev.source) {
+                    const attr = frames[i].getAttribute('data-muse-frame-slot');
+                    slot = attr !== null && attr !== '' ? Number(attr) : i;
+                    break;
+                  }
+                } catch (_) {}
+              }
+            }
+            const entry = {
+              slot,
+              url: String(d.url || ''),
+              baseUrl: String(d.baseUrl || d.url || ''),
+              title: String(d.title || ''),
+              html: String(d.html || ''),
+              css: String(d.css || ''),
+              links: Array.isArray(d.links) ? d.links.slice(0, 12) : [],
+              htmlClass: String(d.htmlClass || ''),
+              htmlTheme: String(d.htmlTheme || ''),
+              htmlStyle: String(d.htmlStyle || ''),
+              bodyBg: String(d.bodyBg || ''),
+              bodyColor: String(d.bodyColor || ''),
+              visibleTextLen: Number(d.visibleTextLen || d.textLen || 0),
+              hasVisual: Boolean(d.hasVisual),
+              summaryText: String(d.summaryText || ''),
+              height: Number(d.height || 0),
+              ts: Number(d.ts || Date.now()),
+            };
+            const key = slot >= 0 ? ('slot_' + slot) : ('url_' + (entry.url || 'child'));
+            window.__museChildSpaces[key] = entry;
+            if (entry.visibleTextLen >= 6 || entry.html.length >= 160) {
+              window.__museLatestChildSpace = entry;
+            }
+          } catch (_) {}
+        });
       }
     } catch (_) {}
   })();
@@ -2994,8 +3062,9 @@ enum MuseScripts {
       }
 
       // Column propagation:
-      // 1) Anything sitting in the same primary left-rail column as 主聊天/动态 (and not a popped-out overlay) is a Space!
-      // 2) Anything in a second column to the right (r.left > mainRailLeft + 56) or popped-out side-chat drawer is a Side Chat!
+      // 1) Anything in the primary left-rail column (not inside a popped-out Side Chat dialog) is a Space!
+      // 2) ONLY items explicitly inside a Side Chat drawer/section or matching side-chat URLs are Side Chats!
+      //    NEVER default unknown left-sidebar items to side_chat (prevents Spaces from leaking into 旁聊!).
       const colStats = new Map();
       for (const row of parsedRows) {
         if (row.kind !== 'space' && row.kind !== 'side_chat') continue;
@@ -3005,20 +3074,33 @@ enum MuseScripts {
       }
       for (const row of parsedRows) {
         if (row.kind) continue;
+        if (row.inDialogOrDrawer) {
+          // Check if the dialog/drawer heading says "旁聊" / "Side chat" vs "空间" / "Spaces"
+          const dlg = row.el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]');
+          const dlgHead = dlg ? cleanLine((dlg.innerText || '').slice(0, 120)) : '';
+          if (SPACE_HEADING_RE.test(dlgHead) && !SIDE_HEADING_RE.test(dlgHead)) {
+            row.kind = 'space';
+          } else if (SIDE_HEADING_RE.test(dlgHead)) {
+            row.kind = 'side_chat';
+          } else {
+            row.kind = 'space';
+          }
+          continue;
+        }
         if (mainRailLeft !== null) {
-          if (Math.abs(row.r.left - mainRailLeft) <= 44 && !row.inDialogOrDrawer) {
+          if (Math.abs(row.r.left - mainRailLeft) <= 48) {
             row.kind = 'space';
             continue;
           }
-          if (row.r.left > mainRailLeft + 56) {
-            row.kind = 'side_chat';
+          if (row.r.left > mainRailLeft + 60) {
+            const st = colStats.get(row.colBucket);
+            row.kind = (st && st.side_chat > 0) ? 'side_chat' : 'space';
             continue;
           }
         }
         const st = colStats.get(row.colBucket);
-        if (st && st.space > 0 && st.side_chat === 0) row.kind = 'space';
-        else if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
-        else row.kind = 'side_chat';
+        if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
+        else row.kind = 'space';
       }
 
       const sortRows = (arr) => arr.sort((a, b) => (a.colBucket !== b.colBucket ? a.colBucket - b.colBucket : a.r.top - b.r.top));
@@ -3483,22 +3565,54 @@ enum MuseScripts {
       try {
         const vx = \(x);
         const vy = \(y);
-        const hit = document.elementFromPoint(vx, vy);
+        const deepPoint = (root, px, py) => {
+          let el = root.elementFromPoint(px, py);
+          let guard = 0;
+          while (el && el.shadowRoot && guard++ < 8) {
+            const inner = el.shadowRoot.elementFromPoint(px, py);
+            if (!inner || inner === el) break;
+            el = inner;
+          }
+          return el;
+        };
+        const hit = deepPoint(document, vx, vy);
         if (!hit) return JSON.stringify({ ok: false, error: 'Tap position is outside the page bounds' });
-        if (hit.tagName === 'IFRAME') {
+        let iframeHit = hit.tagName === 'IFRAME' ? hit : null;
+        if (!iframeHit && typeof document.elementsFromPoint === 'function') {
+          const stack = document.elementsFromPoint(vx, vy) || [];
+          const interactiveTop = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, label');
+          if (!interactiveTop) {
+            iframeHit = stack.find((el) => el && el.tagName === 'IFRAME') || null;
+          }
+        }
+        if (iframeHit) {
+          const ir = iframeHit.getBoundingClientRect();
+          const ix = vx - ir.left;
+          const iy = vy - ir.top;
           try {
-            const ir = hit.getBoundingClientRect();
-            const doc = hit.contentDocument;
+            const doc = iframeHit.contentDocument;
             if (doc) {
-              const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top);
+              const inner = deepPoint(doc, ix, iy);
               if (inner) {
                 const target = inner.closest('a, button, [role="button"], [role="tab"], input, label, [tabindex]') || inner;
+                const opts = { bubbles: true, cancelable: true, view: iframeHit.contentWindow || window, clientX: ix, clientY: iy };
+                try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+                try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+                try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
+                try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+                if (typeof target.focus === 'function') { try { target.focus(); } catch (_) {} }
                 target.click();
                 return JSON.stringify({ ok: true, method: 'iframe_dom_click', tag: target.tagName });
               }
             }
           } catch (_) {}
-          return JSON.stringify({ ok: true, hitCrossOriginIframe: true, x: vx, y: vy });
+          try {
+            if (iframeHit.contentWindow) {
+              iframeHit.contentWindow.postMessage({ type: '__muse_mirror_tap__', x: ix, y: iy }, '*');
+              return JSON.stringify({ ok: true, method: 'iframe_postmessage', hitCrossOriginIframe: true, x: vx, y: vy });
+            }
+          } catch (_) {}
+          return JSON.stringify({ ok: false, hitCrossOriginIframe: true, x: vx, y: vy });
         }
         const target = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, label, [tabindex]') || hit;
         const opts = { bubbles: true, cancelable: true, view: window, clientX: vx, clientY: vy };
@@ -3523,12 +3637,22 @@ enum MuseScripts {
         const vx = \(x);
         const vy = \(y);
         const dy = \(deltaY);
+        const deepPoint = (root, px, py) => {
+          let el = root.elementFromPoint(px, py);
+          let guard = 0;
+          while (el && el.shadowRoot && guard++ < 8) {
+            const inner = el.shadowRoot.elementFromPoint(px, py);
+            if (!inner || inner === el) break;
+            el = inner;
+          }
+          return el;
+        };
         const scrollNearest = (startEl, win) => {
           let cur = startEl;
           while (cur && cur !== win.document.documentElement) {
             try {
               const st = win.getComputedStyle(cur);
-              if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 24) {
+              if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 16) {
                 const before = cur.scrollTop;
                 cur.scrollBy({ top: dy, behavior: 'instant' });
                 if (Math.abs(cur.scrollTop - before) > 2) return true;
@@ -3537,48 +3661,901 @@ enum MuseScripts {
             cur = cur.parentElement;
           }
           const se = win.document.scrollingElement || win.document.documentElement;
-          if (se && se.scrollHeight > se.clientHeight + 16) {
+          if (se && se.scrollHeight > se.clientHeight + 12) {
             const before = se.scrollTop;
             win.scrollBy(0, dy);
             return Math.abs(se.scrollTop - before) > 2;
           }
           return false;
         };
-        const hit = document.elementFromPoint(vx, vy);
-        if (hit && hit.tagName === 'IFRAME') {
+        const hit = deepPoint(document, vx, vy);
+        let iframeHit = hit && hit.tagName === 'IFRAME' ? hit : null;
+        if (!iframeHit && typeof document.elementsFromPoint === 'function') {
+          const stack = document.elementsFromPoint(vx, vy) || [];
+          iframeHit = stack.find((el) => el && el.tagName === 'IFRAME') || null;
+        }
+        let scrolledIframe = false;
+        if (iframeHit) {
+          const ir = iframeHit.getBoundingClientRect();
+          const ix = vx - ir.left;
+          const iy = vy - ir.top;
           try {
-            const ir = hit.getBoundingClientRect();
-            const doc = hit.contentDocument;
-            const iWin = hit.contentWindow;
+            const doc = iframeHit.contentDocument;
+            const iWin = iframeHit.contentWindow;
             if (doc && iWin) {
-              const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top) || doc.body;
-              scrollNearest(inner, iWin);
-              return JSON.stringify({ ok: true, method: 'iframe_scroll' });
+              const inner = deepPoint(doc, ix, iy) || doc.body;
+              scrolledIframe = scrollNearest(inner, iWin);
             }
           } catch (_) {}
-          return JSON.stringify({ ok: true, hitCrossOriginIframe: true, x: vx, y: vy, deltaY: dy });
+          if (!scrolledIframe) {
+            try {
+              if (iframeHit.contentWindow) {
+                iframeHit.contentWindow.postMessage({ type: '__muse_mirror_scroll__', x: ix, y: iy, deltaY: dy }, '*');
+                scrolledIframe = true;
+              }
+            } catch (_) {}
+          }
         }
-        const ok = scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
-        if (!ok) {
-          // Fallback: find tallest scrollable container inside main/right pane
+        // Also try scrolling the outer main frame container (in case the iframe is full-height inside a scrollable wrapper!)
+        const scrolledOuter = scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
+        if (!scrolledOuter && !scrolledIframe) {
           const scrollers = Array.from(document.querySelectorAll('main, [role="main"], div, section'))
             .filter((el) => {
               const r = el.getBoundingClientRect();
-              if (r.width < 240 || r.height < 220) return false;
+              if (r.width < 200 || r.height < 180) return false;
               try {
                 const st = getComputedStyle(el);
-                return /(auto|scroll|overlay)/.test(st.overflowY || '') && el.scrollHeight > el.clientHeight + 40;
+                return /(auto|scroll|overlay)/.test(st.overflowY || '') && el.scrollHeight > el.clientHeight + 24;
               } catch (_) { return false; }
             })
             .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
           if (scrollers[0]) scrollers[0].scrollBy({ top: dy, behavior: 'instant' });
           else window.scrollBy(0, dy);
         }
-        return JSON.stringify({ ok: true, method: 'dom_scroll' });
+        return JSON.stringify({ ok: true, method: scrolledIframe ? 'iframe_and_outer_scroll' : 'dom_scroll' });
       } catch (err) {
         return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
       }
     })();
     """
   }
+
+  /// Injected into ALL child iframes (`forMainFrameOnly: false`) so even cross-origin / sandboxed
+  /// Muse Space mini-apps can export their real rendered HTML/CSS/links & receive remote clicks!
+  static func spaceChildFrameBridgeJs(accountId: String) -> String {
+    let accJson = jsonString(accountId)
+    return """
+    (() => {
+      try {
+        if (window.self === window.top) return;
+        if (window.__museSpaceChildBridgeInstalled) return;
+        window.__museSpaceChildBridgeInstalled = true;
+        const ACC_ID = \(accJson);
+
+        const isHiddenNode = (el) => {
+          if (!el || el.nodeType !== 1) return false;
+          const tag = el.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'LINK' || tag === 'META') return false;
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.02) return true;
+            const r = el.getBoundingClientRect();
+            const cls = typeof el.className === 'string' ? el.className : '';
+            if (/\\bsr-only\\b/.test(cls)) return true;
+            if (r.width <= 2 && r.height <= 2 && (st.overflow === 'hidden' || st.clip === 'rect(0px, 0px, 0px, 0px)' || (st.clipPath && st.clipPath.includes('50%')))) {
+              return true;
+            }
+          } catch (_) {}
+          return false;
+        };
+
+        const collectLinks = () => {
+          const out = [];
+          const seen = new Set();
+          for (const lk of document.querySelectorAll('link[rel~="stylesheet"][href]')) {
+            try {
+              const u = new URL(lk.getAttribute('href') || '', location.href);
+              if ((u.protocol === 'https:' || u.protocol === 'http:') && !seen.has(u.href)) {
+                seen.add(u.href);
+                out.push(u.href);
+                if (out.length >= 16) break;
+              }
+            } catch (_) {}
+          }
+          return out;
+        };
+
+        const collectCss = () => {
+          const chunks = [];
+          let total = 0;
+          const MAX_CSS = 150000;
+          const appendCss = (raw) => {
+            if (!raw || total >= MAX_CSS) return;
+            // Strip huge base64 @font-face data URIs so layout/utility rules never get truncated
+            const cleaned = raw.replace(/@font-face\\s*\\{[^}]*data:[^}]*\\}/gi, '');
+            if (!cleaned) return;
+            if (total + cleaned.length > MAX_CSS) {
+              chunks.push(cleaned.slice(0, MAX_CSS - total));
+              total = MAX_CSS;
+            } else {
+              chunks.push(cleaned);
+              total += cleaned.length;
+            }
+          };
+          for (const st of document.querySelectorAll('style')) {
+            appendCss((st.textContent || '').trim());
+            if (total >= MAX_CSS) break;
+          }
+          if (total < MAX_CSS) {
+            try {
+              for (const sheet of Array.from(document.styleSheets || [])) {
+                if (sheet.ownerNode && sheet.ownerNode.tagName === 'STYLE') continue;
+                try {
+                  const rules = Array.from(sheet.cssRules || []).map((r) => r.cssText).join('\\n');
+                  appendCss(rules);
+                  if (total >= MAX_CSS) break;
+                } catch (_) {}
+              }
+            } catch (_) {}
+          }
+          return chunks.join('\\n');
+        };
+
+        const captureAndPost = () => {
+          try {
+            if (!document.body) return;
+            const fw = window.innerWidth || 0;
+            const fh = window.innerHeight || 0;
+            if (fw > 0 && fh > 0 && (fw < 180 || fh < 140)) return;
+            const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.museSpaceBridge;
+
+            // Mark hidden / sr-only elements and snapshot readable canvases on live DOM before cloning
+            const hiddenMarked = [];
+            const canvasSnapshots = new Map();
+            let actIdx = 0;
+            let cvIdx = 0;
+            for (const el of document.body.querySelectorAll('*')) {
+              if (isHiddenNode(el)) {
+                el.setAttribute('data-muse-strip-hidden', '1');
+                hiddenMarked.push(el);
+                continue;
+              }
+              if (el.tagName === 'CANVAS') {
+                const r = el.getBoundingClientRect();
+                if (r.width >= 32 && r.height >= 24 && cvIdx < 8) {
+                  try {
+                    const dataUrl = el.toDataURL('image/png');
+                    if (dataUrl && dataUrl.length < 180000) {
+                      const cid = 'cv_' + (cvIdx++);
+                      el.setAttribute('data-muse-cv-id', cid);
+                      canvasSnapshots.set(cid, dataUrl);
+                    }
+                  } catch (_) {}
+                }
+              }
+              if (el.matches('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input[type="checkbox"], input[type="radio"], summary, [tabindex="0"]')) {
+                el.setAttribute('data-muse-act-id', 'cf_' + (actIdx++));
+              }
+            }
+
+            const clone = document.body.cloneNode(true);
+            for (const el of hiddenMarked) el.removeAttribute('data-muse-strip-hidden');
+            for (const el of document.body.querySelectorAll('[data-muse-cv-id]')) el.removeAttribute('data-muse-cv-id');
+
+            for (const bad of clone.querySelectorAll('[data-muse-strip-hidden="1"], script, noscript, template, iframe, object, embed')) {
+              bad.remove();
+            }
+            for (const cv of clone.querySelectorAll('canvas[data-muse-cv-id]')) {
+              const url = canvasSnapshots.get(cv.getAttribute('data-muse-cv-id') || '');
+              if (url) {
+                const img = document.createElement('img');
+                img.src = url;
+                img.style.maxWidth = '100%';
+                img.style.height = 'auto';
+                img.style.display = 'block';
+                cv.replaceWith(img);
+              }
+            }
+            for (const el of clone.querySelectorAll('*')) {
+              for (const attr of Array.from(el.attributes || [])) {
+                if (/^on/i.test(attr.name) || attr.name === 'data-muse-strip-hidden' || attr.name === 'data-muse-cv-id') {
+                  el.removeAttribute(attr.name);
+                }
+              }
+            }
+
+            const clean = (s) => String(s || '').replace(/\\[\\[hatch_widget:[^\\]]+\\]\\]/gi, '').replace(/\\s+/g, ' ').trim();
+            const visText = (clone.textContent || '').replace(/\\[\\[hatch_widget:[^\\]]+\\]\\]/gi, '').replace(/\\s+/g, ' ').trim();
+            const textLen = visText.length;
+            const hasVisual = Boolean(clone.querySelector('svg, img, table, article, section, [role="grid"], [role="list"], h1, h2, h3, button'));
+            if (textLen < 4 && !hasVisual) return;
+
+            let html = (clone.innerHTML || '').trim();
+            // Avoid slicing mid-tag; only cap if truly enormous
+            if (html.length > 180000) {
+              while (clone.children.length > 1 && clone.innerHTML.length > 175000) {
+                clone.removeChild(clone.lastElementChild);
+              }
+              html = (clone.innerHTML || '').trim();
+            }
+            const css = collectCss();
+            const links = collectLinks();
+            const summaryText = (clone.textContent || '')
+              .replace(/\\[\\[hatch_widget:[^\\]]+\\]\\]/gi, '')
+              .split(/\\r?\\n/)
+              .map((l) => l.replace(/\\s+/g, ' ').trim())
+              .filter((l) => l.length >= 2)
+              .slice(0, 32)
+              .join('\\n')
+              .slice(0, 1800);
+            const hEl = clone.querySelector('h1, h2, h3');
+            const title = clean((hEl && hEl.textContent) || document.title || '');
+            const htmlEl = document.documentElement;
+            const htmlClass = (htmlEl && typeof htmlEl.className === 'string') ? htmlEl.className : '';
+            const htmlTheme = (htmlEl && (htmlEl.getAttribute('data-theme') || htmlEl.getAttribute('data-color-scheme'))) || '';
+            const htmlStyle = (htmlEl && htmlEl.getAttribute('style')) || '';
+            const bodyBg = (() => { try { return getComputedStyle(document.body).backgroundColor || ''; } catch (_) { return ''; } })();
+            const bodyColor = (() => { try { return getComputedStyle(document.body).color || ''; } catch (_) { return ''; } })();
+
+            const payload = {
+              accountId: ACC_ID,
+              frameKey: (location.href && location.href !== 'about:blank' && location.href !== 'about:srcdoc') ? location.href : ('srcdoc_' + (document.title || fw + 'x' + fh)),
+              frameW: fw,
+              frameH: fh,
+              url: location.href,
+              baseUrl: location.href,
+              title,
+              html,
+              css,
+              links,
+              htmlClass,
+              htmlTheme,
+              htmlStyle,
+              bodyBg,
+              bodyColor,
+              textLen,
+              visibleTextLen: textLen,
+              hasVisual,
+              summaryText,
+              ts: Date.now(),
+            };
+            if (bridge) {
+              try { bridge.postMessage(payload); } catch (_) {}
+            }
+            try {
+              window.top && window.top.postMessage(Object.assign({ type: '__muse_space_child_payload__' }, payload), '*');
+            } catch (_) {}
+          } catch (_) {}
+        };
+
+        let mutTimer = null;
+        const scheduleCapture = (delay = 360) => {
+          if (mutTimer) clearTimeout(mutTimer);
+          mutTimer = setTimeout(captureAndPost, delay);
+        };
+
+        window.addEventListener('message', (ev) => {
+          try {
+            const d = ev && ev.data;
+            if (!d || typeof d !== 'object') return;
+            if (d.type === '__muse_space_capture__') {
+              captureAndPost();
+              for (const nf of document.querySelectorAll('iframe')) {
+                try { nf.contentWindow && nf.contentWindow.postMessage({ type: '__muse_space_capture__' }, '*'); } catch (_) {}
+              }
+            } else if (d.type === '__muse_space_act__') {
+              const actId = String(d.actId || '');
+              const label = String(d.label || '').trim().toLowerCase();
+              let hit = actId ? document.querySelector('[data-muse-act-id="' + actId.replace(/"/g, '') + '"]') : null;
+              if (!hit && label) {
+                const els = Array.from(document.querySelectorAll('a, button, [role="button"], [role="tab"], [role="switch"], label'));
+                hit = els.find((el) => String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase() === label)
+                  || els.find((el) => String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase().includes(label));
+              }
+              if (hit) {
+                const toggle = hit.matches('input[type="checkbox"], [role="switch"]') ? hit : hit.querySelector('input[type="checkbox"], [role="switch"]');
+                if (toggle) toggle.click();
+                else hit.click();
+                scheduleCapture(420);
+              } else {
+                for (const nf of document.querySelectorAll('iframe')) {
+                  try { nf.contentWindow && nf.contentWindow.postMessage(d, '*'); } catch (_) {}
+                }
+              }
+            }
+          } catch (_) {}
+        });
+
+        try {
+          if (typeof MutationObserver === 'function' && document.documentElement) {
+            const obs = new MutationObserver(() => scheduleCapture(420));
+            obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+          }
+        } catch (_) {}
+        window.addEventListener('load', () => scheduleCapture(220));
+        scheduleCapture(220);
+        setTimeout(captureAndPost, 900);
+        setTimeout(captureAndPost, 2200);
+      } catch (_) {}
+    })();
+    """
+  }
+
+  /// Captures the active Space's rendered HTML + CSS + <link> stylesheets (from same-origin iframe,
+  /// postMessage child iframe, or main right-hand pane, strictly stripping .sr-only / hidden nodes,
+  /// Muse's left icon rail, and duplicate top bar) AND broadcasts capture to all child iframes.
+  static let relayCaptureSpaceHtmlJs: String = #"""
+  (() => {
+    try {
+      const winW = window.innerWidth || 1000;
+      const winH = window.innerHeight || 800;
+      const isVis = (el, minW = 16, minH = 16) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minW || r.height < minH) return false;
+        try {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+        } catch (_) {}
+        return true;
+      };
+      const isHiddenNode = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        const tag = el.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'LINK' || tag === 'META') return false;
+        try {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.02) return true;
+          const r = el.getBoundingClientRect();
+          const cls = typeof el.className === 'string' ? el.className : '';
+          if (/\bsr-only\b/.test(cls)) return true;
+          if (r.width <= 2 && r.height <= 2 && (st.overflow === 'hidden' || st.clip === 'rect(0px, 0px, 0px, 0px)' || (st.clipPath && st.clipPath.includes('50%')))) {
+            return true;
+          }
+        } catch (_) {}
+        return false;
+      };
+      const clean = (s) => String(s || '').replace(/\[\[hatch_widget:[^\]]+\]\]/gi, '').replace(/\s+/g, ' ').trim();
+
+      // 1) Collect ALL visible iframes (including inside Shadow DOMs!) & broadcast capture trigger
+      const findAllIframes = (rootNode) => {
+        const found = [];
+        const walk = (node) => {
+          if (!node || !node.querySelectorAll) return;
+          for (const f of node.querySelectorAll('iframe')) found.push(f);
+          for (const el of node.querySelectorAll('*')) {
+            if (el.shadowRoot) walk(el.shadowRoot);
+          }
+        };
+        walk(rootNode);
+        return found;
+      };
+
+      let iframeCount = 0;
+      let sameOriginIframe = null;
+      let primaryIframeRect = null;
+      let srcdocHtml = '';
+      const visibleIframes = findAllIframes(document).filter((el) => isVis(el, 160, 120));
+      for (let i = 0; i < visibleIframes.length; i++) {
+        const f = visibleIframes[i];
+        f.setAttribute('data-muse-frame-slot', String(i));
+        iframeCount++;
+        const fr = f.getBoundingClientRect();
+        if (!primaryIframeRect || (fr.width * fr.height > primaryIframeRect.w * primaryIframeRect.h)) {
+          primaryIframeRect = {
+            x: Math.max(0, Math.round(fr.left)),
+            y: Math.max(0, Math.round(fr.top)),
+            w: Math.max(120, Math.round(Math.min(winW - Math.max(0, fr.left), fr.width))),
+            h: Math.max(120, Math.round(Math.min(winH - Math.max(0, fr.top), fr.height))),
+          };
+          const sd = (f.getAttribute('srcdoc') || '').trim();
+          if (sd.length >= 120) srcdocHtml = sd.slice(0, 220000);
+        }
+        try { f.contentWindow && f.contentWindow.postMessage({ type: '__muse_space_capture__' }, '*'); } catch (_) {}
+        try {
+          if (f.contentDocument && f.contentDocument.body && (f.contentDocument.body.innerText || '').trim().length > 10) {
+            sameOriginIframe = f;
+          }
+        } catch (_) {}
+      }
+
+      // 2) Detect left icon rail / sidebar width accurately (even plain <div> icon rails!)
+      let leftRailRight = 0;
+      for (const el of document.querySelectorAll('aside, nav, [role="navigation"], body > div, #__next > div, div')) {
+        if (!isVis(el, 36, Math.round(winH * 0.55))) continue;
+        const r = el.getBoundingClientRect();
+        if (r.left <= 12 && r.right >= 40 && r.right <= Math.min(300, winW * 0.34) && r.height >= winH * 0.58) {
+          const btnCount = el.querySelectorAll('a, button, [role="button"], svg').length;
+          if (btnCount >= 3) {
+            leftRailRight = Math.max(leftRailRight, Math.round(r.right));
+          }
+        }
+      }
+
+      const collectLinksFromDoc = (doc, baseHref) => {
+        const out = [];
+        const seen = new Set();
+        for (const lk of doc.querySelectorAll('link[rel~="stylesheet"][href]')) {
+          try {
+            const u = new URL(lk.getAttribute('href') || '', baseHref);
+            if ((u.protocol === 'https:' || u.protocol === 'http:') && !seen.has(u.href)) {
+              seen.add(u.href);
+              out.push(u.href);
+              if (out.length >= 16) break;
+            }
+          } catch (_) {}
+        }
+        return out;
+      };
+
+      const collectCssFromDoc = (doc) => {
+        const chunks = [];
+        let total = 0;
+        const MAX_CSS = 150000;
+        const appendCss = (raw) => {
+          if (!raw || total >= MAX_CSS) return;
+          const cleaned = raw.replace(/@font-face\s*\{[^}]*data:[^}]*\}/gi, '');
+          if (!cleaned) return;
+          if (total + cleaned.length > MAX_CSS) {
+            chunks.push(cleaned.slice(0, MAX_CSS - total));
+            total = MAX_CSS;
+          } else {
+            chunks.push(cleaned);
+            total += cleaned.length;
+          }
+        };
+        for (const st of doc.querySelectorAll('style')) {
+          appendCss((st.textContent || '').trim());
+          if (total >= MAX_CSS) break;
+        }
+        if (total < MAX_CSS) {
+          try {
+            for (const sheet of Array.from(doc.styleSheets || [])) {
+              if (sheet.ownerNode && sheet.ownerNode.tagName === 'STYLE') continue;
+              try {
+                const rules = Array.from(sheet.cssRules || []).map((r) => r.cssText).join('\n');
+                appendCss(rules);
+                if (total >= MAX_CSS) break;
+              } catch (_) {}
+            }
+          } catch (_) {}
+        }
+        return chunks.join('\n');
+      };
+
+      // Check if we already received a fresh child iframe payload via postMessage
+      const pmChild = window.__museLatestChildSpace && (Date.now() - (window.__museLatestChildSpace.ts || 0) < 15000)
+        ? window.__museLatestChildSpace
+        : null;
+
+      let sourceDoc = document;
+      let sourceBaseUrl = location.href;
+      let targetRoot = null;
+      let sourceKind = 'main';
+      if (sameOriginIframe && sameOriginIframe.contentDocument && sameOriginIframe.contentDocument.body) {
+        sourceDoc = sameOriginIframe.contentDocument;
+        sourceBaseUrl = sameOriginIframe.src || location.href;
+        targetRoot = sourceDoc.body;
+        sourceKind = 'same_origin_iframe';
+      } else {
+        // Prefer an open large Space dialog/sheet over <main> (which may still hold the main chat!)
+        const openSpaceDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+          .filter((d) => isVis(d, Math.round(winW * 0.42), Math.round(winH * 0.45)))
+          .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height))[0];
+        if (openSpaceDialog) {
+          targetRoot = openSpaceDialog;
+          sourceKind = 'dialog';
+        } else {
+          const mainEl = document.querySelector('main, [role="main"]');
+          if (mainEl && isVis(mainEl, 240, 200) && mainEl.getBoundingClientRect().left >= Math.max(0, leftRailRight - 12)) {
+            targetRoot = mainEl;
+          } else {
+            const cands = Array.from(document.querySelectorAll('main, [role="main"], section, div'))
+              .filter((el) => {
+                if (!isVis(el, 260, Math.round(winH * 0.45))) return false;
+                const r = el.getBoundingClientRect();
+                return r.left >= Math.max(36, leftRailRight - 10) && r.width >= winW * 0.42 && r.height >= winH * 0.45;
+              })
+              .sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                return (rb.width * rb.height) - (ra.width * ra.height);
+              });
+            targetRoot = cands[0] || mainEl || document.body;
+          }
+        }
+      }
+
+      // Compute clean cropRect strictly excluding the left icon rail
+      let cropRect = {
+        x: leftRailRight > 0 && winW - leftRailRight >= 280 ? leftRailRight : 0,
+        y: 0,
+        w: leftRailRight > 0 && winW - leftRailRight >= 280 ? Math.round(winW - leftRailRight) : Math.round(winW),
+        h: Math.round(winH),
+      };
+      if (primaryIframeRect && primaryIframeRect.w >= winW * 0.35 && primaryIframeRect.h >= winH * 0.35) {
+        cropRect = primaryIframeRect;
+      } else if (targetRoot && targetRoot !== document.body) {
+        const tr = targetRoot.getBoundingClientRect();
+        const tx = Math.max(leftRailRight, Math.round(tr.left));
+        if (tr.width >= 260 && tr.height >= 200 && winW - tx >= 240) {
+          cropRect = {
+            x: tx,
+            y: Math.max(0, Math.round(tr.top)),
+            w: Math.round(Math.min(winW - tx, tr.width)),
+            h: Math.round(Math.min(winH - Math.max(0, tr.top), tr.height)),
+          };
+        }
+      }
+
+      let html = '';
+      let css = '';
+      let links = [];
+      let textLen = 0;
+      let visibleTextLen = 0;
+      let hasVisual = false;
+      let summaryText = '';
+      let bodyBg = '';
+      let bodyColor = '';
+      let htmlClass = '';
+      let htmlTheme = '';
+      let htmlStyle = '';
+
+      if (targetRoot) {
+        const hiddenMarked = [];
+        const railMarked = [];
+        const canvasSnapshots = new Map();
+        let idx = 0;
+        let cvIdx = 0;
+
+        for (const el of targetRoot.querySelectorAll('*')) {
+          if (isHiddenNode(el)) {
+            el.setAttribute('data-muse-strip-hidden', '1');
+            hiddenMarked.push(el);
+            continue;
+          }
+          if (sourceKind === 'main' && leftRailRight > 0) {
+            const er = el.getBoundingClientRect();
+            if (er.width > 0 && er.right <= leftRailRight + 6) {
+              el.setAttribute('data-muse-strip-rail', '1');
+              railMarked.push(el);
+              continue;
+            }
+          }
+          if (el.tagName === 'CANVAS') {
+            const r = el.getBoundingClientRect();
+            if (r.width >= 32 && r.height >= 24 && cvIdx < 8) {
+              try {
+                const dataUrl = el.toDataURL('image/png');
+                if (dataUrl && dataUrl.length < 180000) {
+                  const cid = 'mcv_' + (cvIdx++);
+                  el.setAttribute('data-muse-cv-id', cid);
+                  canvasSnapshots.set(cid, dataUrl);
+                }
+              } catch (_) {}
+            }
+          }
+          if (el.matches('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input[type="checkbox"], input[type="radio"], summary, [tabindex="0"]')) {
+            el.setAttribute('data-muse-act-id', 'mf_' + (idx++));
+          }
+        }
+
+        const clone = targetRoot.cloneNode(true);
+        for (const el of hiddenMarked) el.removeAttribute('data-muse-strip-hidden');
+        for (const el of railMarked) el.removeAttribute('data-muse-strip-rail');
+        for (const el of targetRoot.querySelectorAll('[data-muse-cv-id]')) el.removeAttribute('data-muse-cv-id');
+
+        for (const bad of clone.querySelectorAll('[data-muse-strip-hidden="1"], [data-muse-strip-rail="1"], script, noscript, template, iframe, object, embed')) {
+          bad.remove();
+        }
+        if (targetRoot === document.body) {
+          for (const nav of clone.querySelectorAll('aside, nav, [role="navigation"]')) nav.remove();
+        }
+        for (const cv of clone.querySelectorAll('canvas[data-muse-cv-id]')) {
+          const url = canvasSnapshots.get(cv.getAttribute('data-muse-cv-id') || '');
+          if (url) {
+            const img = sourceDoc.createElement('img');
+            img.src = url;
+            img.style.maxWidth = '100%';
+            img.style.height = 'auto';
+            img.style.display = 'block';
+            cv.replaceWith(img);
+          }
+        }
+        // Strip raw [[hatch_widget:...]] placeholder text tokens if present
+        try {
+          const tw = sourceDoc.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+          let tn;
+          while ((tn = tw.nextNode())) {
+            if (tn.nodeValue && tn.nodeValue.includes('[[hatch_widget:')) {
+              tn.nodeValue = tn.nodeValue.replace(/\[\[hatch_widget:[^\]]+\]\]/gi, '').trim();
+            }
+          }
+        } catch (_) {}
+
+        for (const el of clone.querySelectorAll('*')) {
+          for (const attr of Array.from(el.attributes || [])) {
+            if (/^on/i.test(attr.name) || attr.name === 'data-muse-strip-hidden' || attr.name === 'data-muse-strip-rail' || attr.name === 'data-muse-cv-id') {
+              el.removeAttribute(attr.name);
+            }
+          }
+        }
+
+        const visText = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        textLen = visText.length;
+        visibleTextLen = visText.length;
+        hasVisual = Boolean(clone.querySelector('svg, img, table, article, section, [role="grid"], [role="list"], h1, h2, h3'));
+        summaryText = (clone.textContent || '')
+          .split(/\r?\n/)
+          .map(clean)
+          .filter((l) => l.length >= 2)
+          .slice(0, 32)
+          .join('\n')
+          .slice(0, 1800);
+        if (clone.innerHTML.length > 180000) {
+          while (clone.children.length > 1 && clone.innerHTML.length > 175000) {
+            clone.removeChild(clone.lastElementChild);
+          }
+        }
+        html = (clone.innerHTML || '').trim();
+        css = collectCssFromDoc(sourceDoc);
+        links = collectLinksFromDoc(sourceDoc, sourceBaseUrl);
+        const docHtml = sourceDoc.documentElement;
+        htmlClass = (docHtml && typeof docHtml.className === 'string') ? docHtml.className : '';
+        htmlTheme = (docHtml && (docHtml.getAttribute('data-theme') || docHtml.getAttribute('data-color-scheme'))) || '';
+        htmlStyle = (docHtml && docHtml.getAttribute('style')) || '';
+        try {
+          bodyBg = getComputedStyle(targetRoot).backgroundColor || getComputedStyle(sourceDoc.body).backgroundColor || '';
+          bodyColor = getComputedStyle(targetRoot).color || getComputedStyle(sourceDoc.body).color || '';
+        } catch (_) {}
+      }
+
+      // If main frame had a cross-origin iframe and postMessage already captured it with richer content, return it!
+      if (sourceKind === 'main' && pmChild && (pmChild.visibleTextLen >= 6 || (pmChild.html && pmChild.html.length >= 160))) {
+        return JSON.stringify({
+          ok: true,
+          sourceKind: 'child_iframe',
+          iframeCount,
+          leftRailRight,
+          cropRect,
+          textLen: pmChild.visibleTextLen || 0,
+          visibleTextLen: pmChild.visibleTextLen || 0,
+          hasVisual: Boolean(pmChild.hasVisual),
+          html: pmChild.html || '',
+          css: pmChild.css || '',
+          links: pmChild.links || [],
+          baseUrl: pmChild.baseUrl || pmChild.url || location.href,
+          htmlClass: pmChild.htmlClass || '',
+          htmlTheme: pmChild.htmlTheme || '',
+          htmlStyle: pmChild.htmlStyle || '',
+          bodyBg: pmChild.bodyBg || '',
+          bodyColor: pmChild.bodyColor || '',
+          summaryText: pmChild.summaryText || summaryText,
+          url: location.href,
+        });
+      }
+
+      const isChatLike = sourceKind === 'main' && Boolean(
+        targetRoot &&
+        (
+          /^\s*(?:助手消息：|用户消息：)/.test((targetRoot.textContent || '').trim()) ||
+          (targetRoot.querySelector('textarea, [contenteditable="true"]') && iframeCount > 0)
+        )
+      );
+
+      return JSON.stringify({
+        ok: true,
+        sourceKind,
+        iframeCount,
+        srcdocHtml,
+        isChatLike,
+        leftRailRight,
+        cropRect,
+        textLen,
+        visibleTextLen,
+        hasVisual,
+        html,
+        css,
+        links,
+        baseUrl: sourceBaseUrl,
+        htmlClass,
+        htmlTheme,
+        htmlStyle,
+        bodyBg,
+        bodyColor,
+        summaryText,
+        url: location.href,
+      });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
+
+  static func buildRelayClickActJs(actId: String, label: String) -> String {
+    let idJson = jsonString(actId)
+    let lblJson = jsonString(label)
+    return """
+    (() => {
+      try {
+        const actId = \(idJson).trim();
+        const label = \(lblJson).trim().toLowerCase();
+        if (actId.startsWith('cf_')) {
+          let sent = 0;
+          for (const f of document.querySelectorAll('iframe')) {
+            try {
+              if (f.contentWindow) {
+                f.contentWindow.postMessage({ type: '__muse_space_act__', actId, label }, '*');
+                sent++;
+              }
+            } catch (_) {}
+          }
+          return JSON.stringify({ ok: sent > 0, method: 'child_iframe_act', sent });
+        }
+        const tryDoc = (doc) => {
+          if (!doc) return false;
+          let hit = actId ? doc.querySelector('[data-muse-act-id="' + actId.replace(/"/g, '') + '"]') : null;
+          if (!hit && label) {
+            const els = Array.from(doc.querySelectorAll('a, button, [role="button"], [role="tab"], [role="switch"], label'));
+            hit = els.find((el) => String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase() === label)
+              || els.find((el) => String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase().includes(label));
+          }
+          if (!hit) return false;
+          const toggle = hit.matches('input[type="checkbox"], [role="switch"]') ? hit : hit.querySelector('input[type="checkbox"], [role="switch"]');
+          if (toggle) toggle.click();
+          else hit.click();
+          return true;
+        };
+        if (tryDoc(document)) return JSON.stringify({ ok: true, method: 'main_act' });
+        for (const f of document.querySelectorAll('iframe')) {
+          try { if (tryDoc(f.contentDocument)) return JSON.stringify({ ok: true, method: 'same_origin_iframe_act' }); } catch (_) {}
+        }
+        return JSON.stringify({ ok: false, error: 'No matching interactive element found' });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """
+  }
+
+  /// Injected into ALL child iframes of MobileMirrorView (`forMainFrameOnly: false`) so taps & scrolls
+  /// forwarded via postMessage work inside cross-origin / sandboxed Muse Space mini-apps reliably!
+  static let mobileMirrorChildFrameJs: String = #"""
+  (() => {
+    try {
+      if (window.self === window.top) return;
+      if (window.__museMirrorChildInstalled) return;
+      window.__museMirrorChildInstalled = true;
+
+      const deepPoint = (px, py) => {
+        let el = document.elementFromPoint(px, py);
+        let guard = 0;
+        while (el && el.shadowRoot && guard++ < 8) {
+          const inner = el.shadowRoot.elementFromPoint(px, py);
+          if (!inner || inner === el) break;
+          el = inner;
+        }
+        return el;
+      };
+
+      const scrollNearest = (startEl, dy) => {
+        let cur = startEl;
+        while (cur && cur !== document.documentElement) {
+          try {
+            const st = getComputedStyle(cur);
+            if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 12) {
+              const before = cur.scrollTop;
+              cur.scrollBy({ top: dy, behavior: 'instant' });
+              if (Math.abs(cur.scrollTop - before) > 2) return true;
+            }
+          } catch (_) {}
+          cur = cur.parentElement;
+        }
+        const se = document.scrollingElement || document.documentElement;
+        if (se && se.scrollHeight > se.clientHeight + 8) {
+          const before = se.scrollTop;
+          window.scrollBy(0, dy);
+          if (Math.abs(se.scrollTop - before) > 2) return true;
+        }
+        // Fallback: tallest scrollable container in child iframe
+        const scrollers = Array.from(document.querySelectorAll('main, section, div'))
+          .filter((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width < 160 || r.height < 140) return false;
+            try {
+              const st = getComputedStyle(el);
+              return /(auto|scroll|overlay)/.test(st.overflowY || '') && el.scrollHeight > el.clientHeight + 20;
+            } catch (_) { return false; }
+          })
+          .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
+        if (scrollers[0]) {
+          scrollers[0].scrollBy({ top: dy, behavior: 'instant' });
+          return true;
+        }
+        return false;
+      };
+
+      window.addEventListener('message', (ev) => {
+        try {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object') return;
+          if (d.type === '__muse_mirror_tap__') {
+            const x = Number(d.x || 0);
+            const y = Number(d.y || 0);
+            const hit = deepPoint(x, y);
+            if (!hit) return;
+            if (hit.tagName === 'IFRAME' && hit.contentWindow) {
+              const ir = hit.getBoundingClientRect();
+              hit.contentWindow.postMessage({ type: '__muse_mirror_tap__', x: x - ir.left, y: y - ir.top }, '*');
+              return;
+            }
+            const target = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, select, label, [tabindex]') || hit;
+            const opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y };
+            try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+            try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+            try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
+            try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+            if (typeof target.focus === 'function') { try { target.focus(); } catch (_) {} }
+            if (typeof target.click === 'function') target.click();
+          } else if (d.type === '__muse_mirror_scroll__') {
+            const x = Number(d.x || 0);
+            const y = Number(d.y || 0);
+            const dy = Number(d.deltaY || 320);
+            const hit = deepPoint(x, y) || document.body;
+            if (hit && hit.tagName === 'IFRAME' && hit.contentWindow) {
+              const ir = hit.getBoundingClientRect();
+              hit.contentWindow.postMessage({ type: '__muse_mirror_scroll__', x: x - ir.left, y: y - ir.top, deltaY: dy }, '*');
+              return;
+            }
+            scrollNearest(hit, dy);
+          }
+        } catch (_) {}
+      });
+    } catch (_) {}
+  })();
+  """#
+
+  /// Clicks the 2nd bottom-navigation tab (Spaces / 空间) in muse.ai's 390px mobile web UI.
+  static let mobileWebOpenSpacesTabJs: String = #"""
+  (() => {
+    try {
+      const winH = window.innerHeight || 760;
+      const winW = window.innerWidth || 390;
+      if (/^\/spaces\b/i.test(location.pathname)) {
+        return JSON.stringify({ ok: true, alreadyOnSpaces: true });
+      }
+      const isVis = (el) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= 18 && r.height >= 18;
+      };
+      // 1) Direct link/button with /spaces href or aria-label containing 空间 / Spaces
+      const direct = Array.from(document.querySelectorAll('a, button, [role="tab"], [role="button"]')).find((el) => {
+        if (!isVis(el)) return false;
+        const href = (el.getAttribute('href') || '').toLowerCase();
+        const lbl = ((el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || '') + '').trim();
+        return href === '/spaces' || href.startsWith('/spaces?') || /^(?:空间|Spaces)$/i.test(lbl);
+      });
+      if (direct) {
+        direct.click();
+        return JSON.stringify({ ok: true, method: 'direct' });
+      }
+      // 2) Bottom 6-icon nav bar on muse.ai mobile web: 2nd button from left (x ~ 16%..34%, y > winH - 96)
+      const bottomBtns = Array.from(document.querySelectorAll('a, button, [role="tab"], [role="button"]'))
+        .filter((el) => {
+          if (!isVis(el)) return false;
+          const r = el.getBoundingClientRect();
+          return r.top >= winH - 96 && r.bottom <= winH + 6 && r.width <= 96 && r.height <= 76 && r.left >= 0 && r.right <= winW + 4;
+        })
+        .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      if (bottomBtns.length >= 4) {
+        bottomBtns[1].click();
+        return JSON.stringify({ ok: true, method: 'bottom_nav_index_1', count: bottomBtns.length });
+      }
+      return JSON.stringify({ ok: false, count: bottomBtns.length });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
 }
