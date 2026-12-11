@@ -2,6 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Adds an account two ways: log in inside the app, or paste/import cookies.
+/// Same behavior as before the redesign — same validation, same cookie
+/// parsing, same backup-file handling — just in the app's design language:
+/// a gradient header, explained choices, and one clear primary button.
 struct AddAccountView: View {
     @EnvironmentObject private var store: AccountStore
     @Environment(\.dismiss) private var dismiss
@@ -18,46 +21,40 @@ struct AddAccountView: View {
         NavigationStack {
             Form {
                 Section {
+                    header
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+
+                Section {
                     Picker("Method", selection: $mode) {
                         Text("Login in app").tag(0)
                         Text("Import cookies").tag(1)
                     }
                     .pickerStyle(.segmented)
+                    .accessibilityLabel("How to add this account")
                 }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
 
-                Section("Account") {
+                Section {
                     TextField("Name", text: $name)
+                        .textContentType(.nickname)
                     TextField("Email (optional)", text: $email)
                         .keyboardType(.emailAddress)
+                        .textContentType(.emailAddress)
                         .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("Account")
+                } footer: {
+                    Text("The name is only a label in this app, so make it easy to tell apart — for example the account's purpose.")
                 }
 
                 if mode == 0 {
-                    Section {
-                        Text("After creating the account, muse.ai opens in its own isolated view. Sign in once — your session is saved automatically.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button("Create account") {
-                        createLoginAccount()
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    loginSections
                 } else {
-                    Section("Paste cookies") {
-                        TextEditor(text: $importText)
-                            .frame(minHeight: 140)
-                            .font(.system(.body, design: .monospaced))
-                        Text("Accepts a JSON array, Netscape cookies.txt, or a raw name=value; header. Get them from the Cookie Editor browser extension on your Mac.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button("Import cookies") {
-                        importPastedCookies()
-                    }
-                    .disabled(importText.trimmingCharacters(in: .whitespaces).isEmpty)
-                    Button("Choose a file…") {
-                        showImporter = true
-                    }
+                    importSections
                 }
             }
             .navigationTitle("Add account")
@@ -77,6 +74,99 @@ struct AddAccountView: View {
             }
         }
     }
+
+    // MARK: - Pieces
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "person.crop.circle.badge.plus")
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 60, height: 60)
+                .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(AppTheme.heroGradient))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Add a Muse account")
+                    .font(.title3.weight(.bold))
+                Text("Its own isolated session, switchable any time without logging in again.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var loginSections: some View {
+        Section {
+            Label {
+                Text("After creating the account, muse.ai opens in its own isolated view. Sign in once — your session is saved automatically.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: "lock.shield")
+                    .foregroundStyle(Color.indigo)
+            }
+        }
+        Section {
+            Button {
+                createLoginAccount()
+            } label: {
+                Label("Create account", systemImage: "arrow.right.circle.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+        }
+    }
+
+    @ViewBuilder
+    private var importSections: some View {
+        Section {
+            TextEditor(text: $importText)
+                .frame(minHeight: 140)
+                .font(.system(.body, design: .monospaced))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Pasted cookies")
+        } header: {
+            Text("Paste cookies")
+        } footer: {
+            Text("Accepts a JSON array, Netscape cookies.txt, or a raw name=value; header. Get them from the Cookie Editor browser extension on your Mac.")
+        }
+        Section {
+            Button {
+                importPastedCookies()
+            } label: {
+                Label("Import cookies", systemImage: "square.and.arrow.down")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(importText.trimmingCharacters(in: .whitespaces).isEmpty)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            Button {
+                showImporter = true
+            } label: {
+                Label("Choose a file…", systemImage: "folder")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+        } footer: {
+            Text("A full Muse Switcher backup file works here too — every account in it is added, duplicates skipped.")
+        }
+    }
+
+    // MARK: - Actions (unchanged behavior)
 
     private func accountName() -> String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)

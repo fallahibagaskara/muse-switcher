@@ -8,6 +8,9 @@ enum CookieSync {
 
     // MARK: - HTTPCookie <-> StoredCookie
 
+    /// Faithful conversion, same logic as the Mac app's cookieSpec(from:)
+    /// in CookieAndCrypto.swift. The old version dropped sameSite, hostOnly
+    /// and session on every save.
     static func storedCookie(from cookie: HTTPCookie) -> StoredCookie {
         StoredCookie(
             name: cookie.name,
@@ -17,24 +20,64 @@ enum CookieSync {
             expiresDate: cookie.expiresDate?.timeIntervalSince1970,
             isSecure: cookie.isSecure,
             isHTTPOnly: cookie.isHTTPOnly,
-            sameSite: nil
+            sameSite: cookie.sameSitePolicy == .sameSiteStrict ? "strict" : (cookie.sameSitePolicy == .sameSiteLax ? "lax" : "unspecified"),
+            hostOnly: !cookie.domain.hasPrefix("."),
+            session: cookie.isSessionOnly
         )
     }
 
+    /// Same logic as the Mac app's makeHTTPCookie(from:). The old version
+    /// always set a Domain attribute (WebKit rejects __Host- cookies that
+    /// carry one, so those logins silently never restored), always wrote
+    /// .secure "TRUE"/"FALSE" and .version "0", and dropped HttpOnly and
+    /// SameSite entirely.
     static func httpCookie(from stored: StoredCookie) -> HTTPCookie? {
+        // __Host- / __Secure- cookies can only ever have been set Secure,
+        // and __Host- only with Path=/. Enforce it so a backup that lost
+        // those attributes still restores instead of being rejected.
+        let isHostCookie = stored.name.hasPrefix("__Host-")
+        let secure = stored.isSecure || isHostCookie || stored.name.hasPrefix("__Secure-")
+        let path = isHostCookie ? "/" : (stored.path.isEmpty ? "/" : stored.path)
         var properties: [HTTPCookiePropertyKey: Any] = [
             .name: stored.name,
             .value: stored.value,
-            .domain: stored.domain,
-            .path: stored.path,
-            .version: "0"
+            .path: path
         ]
-        if let expires = stored.expiresDate {
+        if stored.hostOnly == true || isHostCookie {
+            // originURL instead of Domain: host-only, no Domain attribute.
+            let host = String(stored.domain.drop(while: { $0 == "." }))
+            if let url = URL(string: "\(secure ? "https" : "http")://\(host)\(path)") {
+                properties[.originURL] = url
+            } else {
+                properties[.domain] = stored.domain
+            }
+        } else {
+            properties[.domain] = stored.domain
+        }
+        if secure { properties[.secure] = "TRUE" }
+        if stored.isHTTPOnly { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+        if stored.session != true, let expires = stored.expiresDate {
             properties[.expires] = Date(timeIntervalSince1970: expires)
         }
-        // HTTPCookie properties take "TRUE"/"FALSE" strings for secure.
-        properties[.secure] = stored.isSecure ? "TRUE" : "FALSE"
+        if let sameSite = stored.sameSite?.lowercased() {
+            if sameSite == "lax" { properties[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax }
+            else if sameSite == "strict" { properties[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict }
+            // "none" / "unspecified": HTTPCookieStringPolicy has no case for
+            // them, same as the Mac app.
+        }
         return HTTPCookie(properties: properties)
+    }
+
+    /// Does this cookie name look like a login/session cookie? Verbatim from
+    /// the Mac app's isAuthCookieName (CookieAndCrypto.swift). Used only by
+    /// the mirror guard in AccountStore.updateCookies.
+    static func isAuthCookieName(_ name: String) -> Bool {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let authKw = ["session", "sess", "token", "auth", "jwt", "refresh", "oauth", "oidc", "sso", "login", "credential", "bearer"]
+        if authKw.contains(where: { lower.contains($0) }) { return true }
+        return ["sid", "c_user", "xs"].contains(lower) ||
+            lower.hasSuffix(".sid") || lower.hasSuffix("_sid") || lower.hasSuffix("-sid") ||
+            lower.hasPrefix("__secure-") || lower.hasPrefix("__host-")
     }
 
     // MARK: - Parsing pasted cookie text
@@ -70,6 +113,8 @@ enum CookieSync {
         var httpOnly: Bool?
         var expirationDate: Double?
         var sameSite: String?
+        var hostOnly: Bool?
+        var session: Bool?
     }
 
     private static func parseJSONCookies(_ text: String) -> [StoredCookie]? {
@@ -84,7 +129,9 @@ enum CookieSync {
                 expiresDate: item.expirationDate,
                 isSecure: item.secure ?? false,
                 isHTTPOnly: item.httpOnly ?? false,
-                sameSite: item.sameSite
+                sameSite: item.sameSite,
+                hostOnly: item.hostOnly,
+                session: item.session
             )
         }
     }
@@ -92,12 +139,22 @@ enum CookieSync {
     private static func parseNetscapeCookies(_ text: String) -> [StoredCookie] {
         var cookies: [StoredCookie] = []
         for line in text.components(separatedBy: .newlines) {
-            let line = line.trimmingCharacters(in: .whitespaces)
+            var line = line.trimmingCharacters(in: .whitespaces)
+            // Netscape files mark HttpOnly cookies with a "#HttpOnly_" prefix
+            // on the domain. Treating those lines as comments threw away
+            // exactly the login cookies.
+            var httpOnly = false
+            if line.hasPrefix("#HttpOnly_") {
+                httpOnly = true
+                line = String(line.dropFirst("#HttpOnly_".count))
+            }
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
             let fields = line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-            // domain, flag, path, secure, expiration, name, value
+            // domain, include-subdomains flag, path, secure, expiration, name, value
             guard fields.count >= 7 else { continue }
-            let expires = Double(fields[4])
+            // Expiration 0 means "session cookie", not 1 January 1970.
+            let rawExpires = Double(fields[4])
+            let expires = (rawExpires != nil && rawExpires! > 0) ? rawExpires : nil
             cookies.append(StoredCookie(
                 name: fields[5],
                 value: fields[6],
@@ -105,7 +162,10 @@ enum CookieSync {
                 path: fields[2],
                 expiresDate: expires,
                 isSecure: fields[3].uppercased() == "TRUE",
-                isHTTPOnly: false
+                isHTTPOnly: httpOnly,
+                sameSite: nil,
+                hostOnly: fields[1].uppercased() != "TRUE",
+                session: expires == nil
             ))
         }
         return cookies

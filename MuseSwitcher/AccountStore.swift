@@ -20,6 +20,9 @@ final class AccountStore: ObservableObject {
            accounts.contains(where: { $0.id == uuid }) {
             selection = .account(uuid)
         }
+        // Lets WebViewManager mirror cookies after each page load without
+        // every view having to hand it the store.
+        WebViewManager.shared.attach(store: self)
     }
 
     // MARK: - Persistence
@@ -47,6 +50,9 @@ final class AccountStore: ObservableObject {
     }
 
     func removeAccount(id: UUID) {
+        // Wipe the account's persistent website data store too, not just
+        // its accounts.json row — otherwise the login outlives the account.
+        WebViewManager.shared.purgeAccountData(for: id)
         accounts.removeAll { $0.id == id }
         if selection == .account(id) {
             selection = .dashboard
@@ -65,10 +71,30 @@ final class AccountStore: ObservableObject {
         save()
     }
 
+    /// Updates the cookie mirror used for backup export.
+    ///
+    /// Guarded: the live persistent data store is the source of truth, and
+    /// a read from it can legitimately come back empty or partial (web view
+    /// still seeding, WebKit process restarted, page mid-redirect). Writing
+    /// that over a good mirror is how a working login used to be lost, so:
+    /// 1. a non-empty mirror is never replaced by an empty set;
+    /// 2. if the mirror holds an auth cookie (non-empty value, name matched
+    ///    by CookieSync.isAuthCookieName) and the new set holds none at all,
+    ///    the new set is refused.
+    /// A set that still has some auth cookie is accepted, so normal server
+    /// cookie rotation keeps flowing into the mirror. Side effect, accepted
+    /// on purpose: logging out inside the web page does not clear the mirror
+    /// (delete the account for that).
     func updateCookies(id: UUID, cookies: [StoredCookie]) {
         guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
+        let existing = accounts[index].cookies
+        if cookies.isEmpty && !existing.isEmpty { return }
+        let hasAuth = { (set: [StoredCookie]) in
+            set.contains { !$0.value.isEmpty && CookieSync.isAuthCookieName($0.name) }
+        }
+        if hasAuth(existing) && !hasAuth(cookies) { return }
         // Only write when something actually changed, to avoid disk churn.
-        if accounts[index].cookies != cookies {
+        if existing != cookies {
             accounts[index].cookies = cookies
             save()
         }

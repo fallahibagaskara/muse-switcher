@@ -7,8 +7,9 @@ let accountPalette: [String] = [
 ]
 
 /// A single Muse account with its own isolated cookie jar.
-/// Each account gets its own WKWebView + non-persistent WKWebsiteDataStore,
-/// and its cookies are saved to disk so the login survives app restarts.
+/// Each account gets its own WKWebView + persistent WKWebsiteDataStore
+/// (keyed by the account UUID), which is the source of truth for the login.
+/// `cookies` below is only a guarded mirror, kept for backup export.
 struct MuseAccount: Identifiable, Codable, Equatable {
     var id: UUID
     var name: String
@@ -53,6 +54,11 @@ struct StoredCookie: Codable, Equatable {
     var isSecure: Bool
     var isHTTPOnly: Bool
     var sameSite: String?
+    /// Optional on purpose: accounts.json written by older builds has
+    /// neither field, and must keep decoding. Keys match the Mac app's
+    /// CookieSpec (hostOnly / session).
+    var hostOnly: Bool?
+    var session: Bool?
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -63,6 +69,8 @@ struct StoredCookie: Codable, Equatable {
         case isSecure = "secure"
         case isHTTPOnly = "httpOnly"
         case sameSite
+        case hostOnly
+        case session
     }
 
     init(
@@ -73,7 +81,9 @@ struct StoredCookie: Codable, Equatable {
         expiresDate: TimeInterval? = nil,
         isSecure: Bool = false,
         isHTTPOnly: Bool = false,
-        sameSite: String? = nil
+        sameSite: String? = nil,
+        hostOnly: Bool? = nil,
+        session: Bool? = nil
     ) {
         self.name = name
         self.value = value
@@ -83,6 +93,8 @@ struct StoredCookie: Codable, Equatable {
         self.isSecure = isSecure
         self.isHTTPOnly = isHTTPOnly
         self.sameSite = sameSite
+        self.hostOnly = hostOnly
+        self.session = session
     }
 }
 

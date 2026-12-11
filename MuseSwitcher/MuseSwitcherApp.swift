@@ -11,8 +11,11 @@ struct MuseSwitcherApp: App {
                 .environmentObject(store)
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
-                        // Persist every account's live cookies before the
-                        // app is suspended, so logins survive a relaunch.
+                        // Refresh the accounts.json cookie mirror before
+                        // suspension. The logins themselves live in each
+                        // account's persistent data store; saveAllCookies
+                        // runs under a background task so the async cookie
+                        // reads are not cut off half-way.
                         WebViewManager.shared.saveAllCookies(into: store)
                     }
                 }
