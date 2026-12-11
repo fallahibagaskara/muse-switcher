@@ -36,7 +36,9 @@ jobs:
       - name: Read version from the project
         id: version
         run: |
-          VER=$(sed -n 's/.*MARKETING_VERSION = "\([^"]*\)";/\1/p' MuseSwitcher.xcodeproj/project.pbxproj | head -1)
+          # Xcode rewrites the project when a team is selected and drops the
+          # quotes (MARKETING_VERSION = 1.3.0;), so accept both spellings.
+          VER=$(sed -nE 's/.*MARKETING_VERSION = "?([^";]+)"?;/\1/p' MuseSwitcher.xcodeproj/project.pbxproj | head -1)
           if [ -z "$VER" ]; then
             echo "::error::MARKETING_VERSION not found in project.pbxproj"
             exit 1
