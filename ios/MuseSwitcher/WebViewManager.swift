@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import WebKit
+import os
 
 /// Owns one WKWebView per account. Each account has its own PERSISTENT
 /// WKWebsiteDataStore keyed by the account UUID (iOS 17+), plus a desktop
@@ -89,6 +90,12 @@ final class WebViewManager: ObservableObject {
         webView.navigationDelegate = navigationHandler
         webView.uiDelegate = navigationHandler
         webViews[account.id] = webView
+        if !account.isLoggedIn {
+            // Fresh / logged-out account: the next thing this view does
+            // is sign in, so arm auth-flow containment for its first hop
+            // off muse.ai, whatever IdP host that is.
+            navigationHandler.armAuthFlow(webView)
+        }
 
         prepareCookies(for: account, in: webView)
         return webView
@@ -333,6 +340,14 @@ final class WebViewManager: ObservableObject {
         }
     }
 
+    /// Called by WebViewNavigationHandler as the popup navigates, so the
+    /// popup title shows the CURRENT host (anti-phishing under
+    /// containment), not only the host at didFinish.
+    func popupDidNavigate(_ popup: WKWebView, host: String?) {
+        guard popupWebView === popup else { return }
+        popupHost = host
+    }
+
     // MARK: - Navigation
 
     /// Called by WebViewNavigationHandler on every finished navigation.
@@ -348,6 +363,12 @@ final class WebViewManager: ObservableObject {
             return
         }
         guard let accountID = webViews.first(where: { $0.value === webView })?.key else { return }
+        if let account = accountStore?.accounts.first(where: { $0.id == accountID }),
+           account.isLoggedIn {
+            // A live session exists: sign-in is over, ordinary external
+            // links go back to Safari.
+            navigationHandler.disarmAuthFlow(webView)
+        }
         scheduleCookieSave(for: accountID)
         QuotaService.shared.refresh(accountID: accountID, webView: webView)
         // The page runtime can still be warming up at didFinish, so the first
@@ -362,35 +383,88 @@ final class WebViewManager: ObservableObject {
     }
 }
 
-/// Navigation policy for an account's web view (and its login popup).
+/// Navigation policy for an account's web view (and its login popup):
+/// auth-flow containment, the same rule as Android.
 ///
-/// Only the login flow leaves muse.ai, and only to the auth hosts the
-/// macOS desktop app allows (AppController.createWebViewWith): the login
-/// itself runs through Meta / Google / Apple, so those pages must load
-/// inside the app, in the account's own cookie store — thrown out to
-/// Safari, the login would complete in Safari's jar and the app would
-/// still be logged out. Any other link still goes to Safari, as before.
+/// Desktop never ejects a main-frame navigation at all (decidePolicyFor
+/// always allows; only window.open to a non-auth host is sent outside),
+/// which is why desktop sign-in survives whatever IdP host chain muse.ai
+/// uses. Ejecting every non-listed hop to Safari -- the old iOS/Android
+/// rule -- threw direct sign-in out of the app the moment the login
+/// crossed a host nobody had listed, and the login then completed in
+/// Safari's jar while the app stayed logged out.
+///
+/// Containment keeps the ordinary-link-to-Safari behaviour only for a
+/// plain external link on a logged-in muse.ai page:
+/// - subframes never eject (an IdP/captcha iframe is not the user
+///   leaving);
+/// - inside the login popup every http(s) host stays in-app until it
+///   lands back on muse.ai or the user closes it (the popup title shows
+///   the current host, ContentView.PopupWebView);
+/// - in the main view, a hop to a known auth host, a hop while a
+///   sign-in is armed (fresh / logged-out account, popup opened, auth
+///   host already visited), and any hop while already off muse.ai
+///   (mid-flow) all stay in-app;
+/// - non-http(s) schemes are blocked, never handed to another app
+///   mid-login. about:/blob:/data: load as before.
+/// Logging is host + decision only, never path/query/token.
 final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Popups currently alive, tracked by identity. WKUIDelegate calls
     /// land on the main thread, so no actor hop is needed to consult
     /// this; WebViewManager owns the matching presentation state.
     private var popups = NSHashTable<WKWebView>.weakObjects()
+    /// Account web views with an armed sign-in flow (see class doc).
+    private var authArmedViews = NSHashTable<WKWebView>.weakObjects()
 
-    /// Hosts that may navigate inside the app, copied verbatim from the
-    /// desktop allowlist — exact-or-subdomain for muse.ai / meta.com /
-    /// facebook.com, `contains` for google.com / apple.com. Not widened:
-    /// anything else still goes to Safari.
-    static func isAllowedInAppHost(_ host: String?) -> Bool {
+    private static let navLog = Logger(subsystem: "com.fallahibagaskara.muse-switcher",
+                                       category: "MuseSwitcherNav")
+    private func logNav(_ decision: String, host: String?) {
+        Self.navLog.debug("decision=\(decision, privacy: .public) host=\(host ?? "", privacy: .public)")
+    }
+
+    func armAuthFlow(_ webView: WKWebView) {
+        if !authArmedViews.contains(webView) {
+            authArmedViews.add(webView)
+            logNav("auth-armed", host: nil)
+        }
+    }
+
+    func disarmAuthFlow(_ webView: WKWebView) {
+        if authArmedViews.contains(webView) {
+            authArmedViews.remove(webView)
+            logNav("auth-disarmed", host: nil)
+        }
+    }
+
+    static func isMuseHost(_ host: String?) -> Bool {
         guard let host = host?.lowercased() else { return false }
         return host == "muse.ai" || host.hasSuffix(".muse.ai")
+    }
+
+    /// Hosts that may START an in-app navigation from the main view.
+    /// Base rule is the desktop popup allowlist verbatim
+    /// (AppController.createWebViewWith) -- exact-or-subdomain for
+    /// muse.ai / meta.com / facebook.com, `contains` for google.com /
+    /// apple.com. meta.ai / instagram.com / fb.com are added on
+    /// evidence: they are in the desktop app's own Muse session domain
+    /// list (MUSE_ALLOWED_COOKIE_DOMAINS, CookieAndCrypto.swift)
+    /// alongside meta.com/facebook.com. The CDN/user-content domains
+    /// from that list are deliberately not added; containment keeps
+    /// them in-app if a login reaches them mid-flow.
+    static func isAllowedInAppHost(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        return isMuseHost(host)
             || host == "meta.com" || host.hasSuffix(".meta.com")
+            || host == "meta.ai" || host.hasSuffix(".meta.ai")
             || host == "facebook.com" || host.hasSuffix(".facebook.com")
+            || host == "fb.com" || host.hasSuffix(".fb.com")
+            || host == "instagram.com" || host.hasSuffix(".instagram.com")
             || host.contains("google.com") || host.contains("apple.com")
     }
 
     /// Whether this web view is a login popup (as opposed to an
     /// account's own web view). Called from decidePolicyFor, which must
-    /// answer synchronously, so this is a plain identity check here —
+    /// answer synchronously, so this is a plain identity check here --
     /// the manager holds the same popup behind @MainActor.
     func isPopup(_ webView: WKWebView) -> Bool {
         popups.contains(webView)
@@ -413,67 +487,105 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             decisionHandler(.allow)
             return
         }
-        if url.scheme == "about" || Self.isAllowedInAppHost(url.host) {
-            if isPopup(webView),
-               url.host == "muse.ai" || url.host?.hasSuffix(".muse.ai") == true {
-                // The popup landed back on muse.ai: the login finished in
-                // the shared store. Close the popup and reload the
-                // account's own web view so it comes up logged in, instead
-                // of leaving the user staring at muse.ai inside a popup
-                // while the account behind it still looks logged out.
+        // Subframes never eject: an iframe navigating (IdP widget,
+        // captcha) is not the user leaving the app.
+        if navigationAction.targetFrame?.isMainFrame == false {
+            logNav("in-app-subframe", host: url.host)
+            decisionHandler(.allow)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" || scheme == "blob" || scheme == "data" {
+            decisionHandler(.allow)
+            return
+        }
+        guard scheme == "http" || scheme == "https" else {
+            // App-bounce schemes and friends: blocked, never handed to
+            // another app mid-login.
+            logNav("blocked-scheme-\(scheme)", host: url.host)
+            decisionHandler(.cancel)
+            return
+        }
+        if isPopup(webView) {
+            if Self.isMuseHost(url.host) {
+                // The popup landed back on muse.ai: the login finished
+                // in the shared store. Close the popup and reload the
+                // account's own web view so it comes up logged in.
+                logNav("popup-returned-muse", host: url.host)
                 Task { @MainActor in
                     WebViewManager.shared.dismissPopup(webView, reloadOpener: true)
                 }
                 decisionHandler(.cancel)
                 return
             }
+            // Containment: any http(s) host stays in the popup until
+            // muse.ai or Close; the title tracks the current host.
+            logNav("in-app-popup", host: url.host)
+            Task { @MainActor in
+                WebViewManager.shared.popupDidNavigate(webView, host: url.host)
+            }
             decisionHandler(.allow)
             return
         }
-        if url.scheme == "http" || url.scheme == "https" {
-            if isPopup(webView) {
-                // The popup wandered off to a non-auth site: close it
-                // rather than stranding a blank window, then open the
-                // link outside like any other external link.
-                Task { @MainActor in
-                    WebViewManager.shared.dismissPopup(webView)
-                }
-            }
-            UIApplication.shared.open(url)
-            decisionHandler(.cancel)
+        if Self.isAllowedInAppHost(url.host) {
+            if !Self.isMuseHost(url.host) { armAuthFlow(webView) }
+            logNav("in-app-auth", host: url.host)
+            decisionHandler(.allow)
             return
         }
-        decisionHandler(.allow)
+        let currentHost = webView.url?.host
+        if let currentHost, !Self.isMuseHost(currentHost) {
+            // Already off muse.ai: mid auth-flow. Contain until the
+            // flow lands back on muse.ai.
+            logNav("in-app-containment", host: url.host)
+            decisionHandler(.allow)
+            return
+        }
+        if authArmedViews.contains(webView) {
+            // First hop of an armed sign-in: this IS the login leaving
+            // for its IdP, whatever host that is this month.
+            logNav("in-app-armed", host: url.host)
+            decisionHandler(.allow)
+            return
+        }
+        // Ordinary external link on a logged-in muse.ai page.
+        logNav("external", host: url.host)
+        UIApplication.shared.open(url)
+        decisionHandler(.cancel)
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard let url = navigationAction.request.url else {
-            // window.open() with no URL yet: the real destination arrives
-            // next — the login flow opens a blank window and then
-            // navigates it to the auth host. Desktop allows these too;
-            // without a popup the login has nowhere to go.
+        // A popup is contained whatever host it starts on (same as
+        // Android, where onCreateWindow gets no URL at all): pre-gating
+        // by host is what ejected sign-in when the IdP chain crossed an
+        // unlisted host. The popup title shows the current host and
+        // Close is always visible, so a contained page is never
+        // anonymous. Only a muse.ai target loads in the account's own
+        // web view instead, as before, and non-http(s) is refused.
+        armAuthFlow(webView)
+        guard let url = navigationAction.request.url,
+              url.absoluteString != "about:blank" else {
+            // window.open() with no URL yet: the real destination
+            // arrives next -- the login flow opens a blank window and
+            // then navigates it to the auth host.
+            logNav("popup-open-blank", host: nil)
             return makePopup(from: webView, configuration: configuration)
         }
-        if url.absoluteString == "about:blank" {
-            return makePopup(from: webView, configuration: configuration)
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard scheme == "http" || scheme == "https" else {
+            logNav("popup-refused-scheme-\(scheme)", host: url.host)
+            return nil
         }
-        if url.host == "muse.ai" || url.host?.hasSuffix(".muse.ai") == true {
-            // A muse.ai link that asked for a new window still opens in
-            // the account's own web view, as before — no separate window
-            // is needed for the app itself.
+        if Self.isMuseHost(url.host) {
+            logNav("popup-muse-in-main", host: url.host)
             webView.load(URLRequest(url: url))
             return nil
         }
-        if Self.isAllowedInAppHost(url.host) {
-            return makePopup(from: webView, configuration: configuration)
-        }
-        if url.scheme == "http" || url.scheme == "https" {
-            UIApplication.shared.open(url)
-        }
-        return nil
+        logNav("popup-open", host: url.host)
+        return makePopup(from: webView, configuration: configuration)
     }
 
-    /// Builds the in-app popup for an allowed auth host.
+    /// Builds the contained in-app popup.
     ///
     /// The data store is the whole point, and it is pinned explicitly:
     /// WebKit hands us a configuration cloned from the opener, but that
