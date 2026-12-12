@@ -31,3 +31,6 @@ DerivedData/
 *.apk
 android-test-apk/
 CARA-PAKAI*.txt
+
+**/xcuserdata/
+*.xcuserstate
