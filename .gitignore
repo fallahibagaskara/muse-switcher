@@ -22,3 +22,7 @@ xcuserdata/
 DerivedData/
 *.xcarchive
 *.ipa
+
+# Android signing keys (android/) — never commit a keystore
+*.jks
+*.keystore

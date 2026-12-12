@@ -1,11 +1,11 @@
-# Muse Switcher — Native macOS, Windows & iOS Multi-Account Client for Meta Muse (`muse.ai`)
+# Muse Switcher — Native macOS, Windows, iOS & Android Multi-Account Client for Meta Muse (`muse.ai`)
 
 > **Fork notice:** This is a fork of [lucaisgrowing/muse-switcher](https://github.com/lucaisgrowing/muse-switcher), MIT licensed. It is an **English-first, macOS-focused** fork: the UI strings are translated from Chinese to English, a dashboard home view and plain export-all-cookies / import-backup are added, and macOS builds run via GitHub Actions. The original repository and its authors are credited in full; see [`LICENSE`](./LICENSE). The upstream project remains the source of the Windows client, Phone Link / Muse Relay, and most features documented below.
 
 <p align="left">
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
-  <a href="https://github.com/fallahibagaskara/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe / iOS .ipa)</a> ·
+  <a href="https://github.com/fallahibagaskara/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe / iOS .ipa / Android .apk)</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
@@ -40,6 +40,28 @@ with your own free Apple ID — beginner guide in English and Bahasa Indonesia:
 Mac, open `ios/MuseSwitcher.xcodeproj` in Xcode and run it to your iPhone;
 details in **[ios/README.md](ios/README.md)**. Version numbers are shared
 across platforms from v1.7.4 on (the iOS app was v1.3.0 in its old repo).
+
+## Android App (`android/`)
+
+The same Muse Switcher, native on Android: the **real desktop muse.ai UI**
+(Spaces, Library, checking Muse's work) in a Kotlin shell, one isolated
+WebView profile per account so logins never mix, a dashboard with quota (free
+plan and additional token), and group chats. Plain cookies backups use the
+identical format as the desktop and iOS apps, so accounts move between Mac,
+iPhone, and Android.
+
+Not on the Play Store. From v1.7.5 on, every release here ships one
+**universal `.apk`** next to the macOS, Windows, and iOS builds — the same
+file for arm64 phones and x86_64 emulators, Android 8.0+, no account and no
+keystore to manage. It does need an up-to-date **Android System WebView**
+(account isolation depends on it, and the app says so plainly instead of
+guessing), and Android will ask once about installing from your browser.
+Beginner guide in English and Bahasa Indonesia, including the Play Protect
+warning, updates, and emulator testing:
+**[android/docs/INSTALL-ANDROID.md](android/docs/INSTALL-ANDROID.md)**. To
+build it yourself, open `android/` in Android Studio or run Gradle with
+JDK 17; details in **[android/README.md](android/README.md)**. Version
+numbers are shared across platforms; Android joins at v1.7.5.
 
 ---
 
@@ -93,6 +115,7 @@ Stop logging in and out on mobile Safari. Control every isolated Muse account ru
 Download the latest installers from **[GitHub Releases](https://github.com/fallahibagaskara/muse-switcher/releases/latest)**:
 - **macOS (Apple Silicon)**: `Muse-Switcher-*-macOS-arm64.dmg`
 - **Windows (x64)**: `Muse-Switcher-*-Windows-x64-setup.exe` (uses built-in Edge WebView2)
+- **Android (8.0+, universal)**: `MuseSwitcher-*.apk` — see [android/docs/INSTALL-ANDROID.md](android/docs/INSTALL-ANDROID.md)
 
 > **Windows first-launch tip**: Because this open-source build is not yet signed with a commercial EV certificate, Windows SmartScreen may appear on first run — click **"More info" → "Run anyway"** to proceed.
 

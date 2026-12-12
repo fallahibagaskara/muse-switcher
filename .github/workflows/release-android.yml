@@ -18,14 +18,13 @@ name: Release Android APK
 # Pushes to main deliberately do NOT run this: build-android.yml already
 # builds an installable .apk for every android/ change.
 #
-# Signing: if the ANDROID_KEYSTORE_* repository secrets exist, the release
-# build uses them; if they do not, the app falls back to debug signing and
-# the .apk still installs directly — this workflow never fails just because
-# no secret is configured. Read the warning in the log before shipping a
-# debug-signed release, though: a CI debug key is generated per runner, so
-# the next release can carry a different signature, and Android then refuses
-# to update in place (users must export a cookies backup, uninstall, and
-# reinstall). A stable keystore secret is what makes updates painless.
+# Signing: a version-tag run REQUIRES all four ANDROID_KEYSTORE_* /
+# ANDROID_KEY_* repository secrets and FAILS HARD without them. A public
+# release must never be debug-signed: a CI debug key is generated per
+# runner, so the next release would carry a different signature and Android
+# would refuse to update in place (users must export a cookies backup,
+# uninstall, and reinstall). Only a manual workflow_dispatch run (artifact
+# only, never attached to a release) may fall back to debug signing.
 
 on:
   push:
@@ -126,35 +125,61 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Prepare release signing (optional)
+      - name: Prepare release signing (required on version tags)
         id: signing
         env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          # No keystore secret is a normal state, not an error: the app
-          # build falls back to debug signing so the .apk installs as-is.
-          # A *partial* set of secrets is a configuration mistake, and
-          # failing here with a clear message beats a cryptic Gradle error.
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "mode=debug-fallback" >> "$GITHUB_OUTPUT"
-            echo "No ANDROID_KEYSTORE_BASE64 secret; building with the app's debug-signing fallback."
-            echo "::warning::This release APK is debug-signed with a per-runner key. The next release will likely have a different signature, so phones will refuse to update in place (backup cookies, uninstall, reinstall). Configure the ANDROID_KEYSTORE_* secrets for stable updates."
-            exit 0
-          fi
-          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+          # A version tag publishes to a public GitHub Release, so it must
+          # be signed with the permanent release keystore: missing secrets
+          # fail the job here, before any build or upload, instead of
+          # silently shipping a debug-signed .apk whose per-runner key
+          # would break in-place updates for every user. The debug-signing
+          # fallback in the app build file is only for manual
+          # workflow_dispatch test builds (artifact only, no release) and
+          # for build-android.yml.
+          MISSING=""
+          PRESENT=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
             if [ -z "${!name}" ]; then
-              echo "::error::ANDROID_KEYSTORE_BASE64 is set but $name is missing; set all four signing secrets or none."
-              exit 1
+              MISSING="$MISSING $name"
+            else
+              PRESENT=$((PRESENT + 1))
             fi
           done
+          if [ -n "$MISSING" ]; then
+            if [ "$REF_TYPE" = "tag" ]; then
+              echo "::error::Refusing to build release $REF_NAME without the permanent Android signing keystore. Missing repository secret(s):$MISSING"
+              echo "::error::Set all four secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) with 'gh secret set', then re-run this workflow. A debug-signed public APK would break in-place updates on the next release."
+              exit 1
+            fi
+            if [ "$PRESENT" -ne 0 ]; then
+              echo "::error::Partial Android signing secrets; missing:$MISSING — set all four or none."
+              exit 1
+            fi
+            echo "mode=debug-fallback" >> "$GITHUB_OUTPUT"
+            echo "Manual run without signing secrets; building a debug-signed test artifact (never attached to a release)."
+            echo "::warning::This test APK is debug-signed with a per-runner key; updating a phone between test builds may need an uninstall first (export a cookies backup before uninstalling)."
+            exit 0
+          fi
           KEYSTORE="$RUNNER_TEMP/muse-switcher-release.keystore"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          # Strip whitespace first: macOS 'base64 -i' wraps its output at
+          # 76 columns, and those newlines can end up inside the secret.
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE"
           chmod 600 "$KEYSTORE"
           if [ ! -s "$KEYSTORE" ]; then
             echo "::error::Decoded keystore is empty; check ANDROID_KEYSTORE_BASE64."
+            exit 1
+          fi
+          # Prove the password and alias actually open this keystore now,
+          # with a clear message, instead of failing cryptically in Gradle.
+          if ! keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Keystore decoded but keytool cannot open alias '$ANDROID_KEY_ALIAS' with ANDROID_KEYSTORE_PASSWORD; check ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS."
             exit 1
           fi
           # Canonical name plus common aliases, so the app build file only
@@ -172,9 +197,14 @@ jobs:
       - name: Build release APK
         working-directory: android
         env:
-          # Empty when the secrets do not exist; the app build must treat
-          # blank values (and a missing ANDROID_KEYSTORE_FILE) as "use the
-          # debug-signing fallback", never as a real keystore.
+          # Empty only on a manual test run without secrets; the app build
+          # treats blank values (and a missing ANDROID_KEYSTORE_PATH from
+          # the signing step) as "use the debug-signing fallback", never
+          # as a real keystore. ANDROID_KEYSTORE_BASE64 is deliberately NOT
+          # passed to Gradle: the signing step already decoded it to
+          # ANDROID_KEYSTORE_PATH, and the app build file prefers the
+          # base64 env var when present (its decoder rejects the newlines
+          # macOS base64 wraps with).
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -205,6 +235,7 @@ jobs:
         env:
           VER: ${{ steps.version.outputs.version }}
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           APK_DIR="android/app/build/outputs/apk/release"
           # An unsigned .apk cannot be installed on a phone at all. If that
@@ -228,10 +259,17 @@ jobs:
             exit 1
           fi
 
-          # Prove the signature is real before it goes on a release page.
+          # Prove the signature is real before it goes on a release page,
+          # and (defense in depth behind the signing step) refuse a
+          # debug certificate on a version tag no matter how it got there.
           APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
           if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK"
+            CERTS="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
+            printf '%s\n' "$CERTS"
+            if [ "$REF_TYPE" = "tag" ] && printf '%s' "$CERTS" | grep -qi 'CN=Android Debug'; then
+              echo "::error::Release APK is signed with the Android debug certificate; refusing to publish it. Configure the ANDROID_KEYSTORE_* secrets and re-run."
+              exit 1
+            fi
           else
             echo "::warning::apksigner not found under $ANDROID_HOME/build-tools; skipping signature verification."
           fi
