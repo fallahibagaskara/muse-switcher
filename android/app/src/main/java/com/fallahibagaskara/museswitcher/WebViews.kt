@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
+import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -52,22 +53,49 @@ class WebViewManager(
         // and a mismatched UA-CH set is worse than Chromium's default.
         const val DESKTOP_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+        /** Diagnostic log tag: host + decision only, never a full URL. */
+        const val NAV_TAG = "MuseSwitcherNav"
+
+        fun isMuseHost(host: String?): Boolean {
+            val h = host?.lowercase(Locale.ROOT).orEmpty()
+            return h == "muse.ai" || h.endsWith(".muse.ai")
+        }
+
         /**
-         * Hosts that stay inside the app — the desktop macOS rule, verbatim
+         * Hosts that may START an in-app navigation from the account's main
+         * view. Base rule is the desktop macOS popup rule verbatim
          * (AppController.createWebViewWith): muse.ai, meta.com, facebook.com
          * (exact + subdomains) and any host CONTAINING google.com / apple.com
          * (desktop uses contains, not a suffix — kept exactly, not loosened:
          * accounts.google.com, appleid.apple.com, idmsa.apple.com, and the
          * same contains() quirk desktop has, e.g. a host like
-         * google.com.evil.com also matches there). Everything else http(s)
-         * goes to the external browser.
+         * google.com.evil.com also matches there).
+         *
+         * Added on evidence, not guesswork: meta.ai, instagram.com, fb.com
+         * (exact + subdomains) are in the desktop app's own Muse session
+         * domain list (MUSE_ALLOWED_COOKIE_DOMAINS, CookieAndCrypto.swift)
+         * alongside meta.com/facebook.com — i.e. desktop already treats them
+         * as part of the Muse login/session ecosystem, but its popup gate
+         * never needed them because desktop NEVER ejects a main-frame
+         * navigation (decidePolicyFor always allows; only window.open is
+         * gated). Android/iOS ejecting every non-listed main-frame hop is
+         * stricter than desktop and is what threw sign-in to the browser.
+         * The CDN/user-content domains from that same list (fbcdn.net,
+         * fbsbx.com, metaaiusercontent.com, ecto1usercontent.com,
+         * meta-agents-apps.workers.dev, cdninstagram.com) are deliberately
+         * NOT added: they serve content, not login pages, and the auth-flow
+         * containment below already keeps them in-app if a login reaches
+         * them mid-flow.
          */
         fun isInAppHost(host: String?): Boolean {
             val h = host?.lowercase(Locale.ROOT).orEmpty()
             if (h.isEmpty()) return false
-            return h == "muse.ai" || h.endsWith(".muse.ai")
+            return isMuseHost(h)
                 || h == "meta.com" || h.endsWith(".meta.com")
+                || h == "meta.ai" || h.endsWith(".meta.ai")
                 || h == "facebook.com" || h.endsWith(".facebook.com")
+                || h == "fb.com" || h.endsWith(".fb.com")
+                || h == "instagram.com" || h.endsWith(".instagram.com")
                 || h.contains("google.com") || h.contains("apple.com")
         }
         /** Live manual-switch WebViews kept at most; group waves are protected. */
@@ -98,6 +126,36 @@ class WebViewManager(
     /** Accounts whose WebView must not be evicted (on screen / in a group wave). */
     var protectedIds: () -> Set<String> = { emptySet() }
     var onRendererGone: ((String) -> Unit)? = null
+    /**
+     * MainActivity shows the current host in the account bar and the popup
+     * bar (anti-phishing: containment keeps unknown hosts in-app, so the
+     * user must always be able to see WHICH host they are typing a
+     * password into). Host only — never a full URL.
+     */
+    var onHostChanged: ((String, WebView, String?) -> Unit)? = null
+
+    /**
+     * Accounts with an explicitly armed sign-in flow (auth-flow
+     * containment): the user asked to sign in (add-account), a login popup
+     * opened, or the main view already visited an auth host. While armed —
+     * or while the account has no session cookies in the mirror at all
+     * (fresh / logged-out account, the reported direct-sign-in case) — a
+     * main-frame http(s) navigation that starts on muse.ai stays in-app
+     * even to a host nobody listed, because that first hop IS the login
+     * leaving for its IdP. Once off muse.ai, containment keeps every
+     * further hop in-app until the flow lands back on muse.ai; ordinary
+     * external links from a logged-in muse.ai page still go to the real
+     * browser. Disarmed when a live session syncs into the mirror.
+     */
+    private val authArmed = mutableSetOf<String>()
+
+    fun armAuthFlow(accountId: String) {
+        authArmed.add(accountId)
+        Log.d(NAV_TAG, "decision=auth-armed")
+    }
+
+    private fun isAuthArmed(accountId: String): Boolean =
+        accountId in authArmed || store.account(accountId)?.cookies.isNullOrEmpty()
 
     private val webViews = mutableMapOf<String, WebView>()
     private val lastUsed = mutableMapOf<String, Long>()
@@ -247,6 +305,7 @@ class WebViewManager(
      * never reused, so nothing can inherit the remains.
      */
     fun purgeAccount(accountId: String) {
+        authArmed.remove(accountId)
         discard(accountId)
         try {
             val p = ProfileStore.getInstance().getProfile(accountId)
@@ -325,6 +384,9 @@ class WebViewManager(
         val live = readProfileCookies(accountId, includeMirrorUrls = true)
         if (live.isEmpty()) return false
         store.updateCookieMirror(accountId, live)
+        // A live session exists now: the sign-in flow is over, so ordinary
+        // external links from muse.ai go back to the real browser.
+        if (authArmed.remove(accountId)) Log.d(NAV_TAG, "decision=auth-disarmed")
         return true
     }
 
@@ -347,16 +409,24 @@ class WebViewManager(
             resultMsg: Message?
         ): Boolean {
             // Android hands us NO target URL here (unlike macOS
-            // createWebViewWith, which gets navigationAction.request.url).
-            // The URL arrives later as a load into the transport WebView,
-            // where Client.shouldOverrideUrlLoading (plus the onPageStarted
-            // backstop) enforces the same in-app host rule — a non-auth
-            // first navigation is ejected to the external browser and the
-            // popup closed there. So create the popup unconditionally, on
-            // this account's profile; the host gate runs one step later,
-            // not never.
-            val msg = resultMsg ?: return false
-            val transport = msg.obj as? WebView.WebViewTransport ?: return false
+            // createWebViewWith, which gets navigationAction.request.url),
+            // so the popup cannot be pre-gated by host. It is created
+            // unconditionally on this account's profile and contained:
+            // every http(s) navigation inside it stays in-app until it
+            // lands back on muse.ai or the user closes it (host shown in
+            // the popup bar). Ejecting a popup hop to the browser — the
+            // old behaviour — is exactly what broke direct sign-in when
+            // the IdP chain crossed a host nobody had listed.
+            val msg = resultMsg ?: run {
+                Log.d(NAV_TAG, "decision=popup-refused reason=no-message")
+                return false
+            }
+            val transport = msg.obj as? WebView.WebViewTransport ?: run {
+                Log.d(NAV_TAG, "decision=popup-refused reason=no-transport")
+                return false
+            }
+            armAuthFlow(accountId)
+            Log.d(NAV_TAG, "decision=popup-open gesture=$isUserGesture")
             val popup = createPopup(accountId)
             transport.webView = popup
             msg.sendToTarget()
@@ -372,45 +442,95 @@ class WebViewManager(
     }
 
     private inner class Client(private val accountId: String) : WebViewClient() {
+        /**
+         * Auth-flow containment. Desktop never ejects a main-frame
+         * navigation at all (decidePolicyFor always allows; only
+         * window.open to a non-auth host is sent outside), which is why
+         * desktop sign-in survives whatever IdP host chain muse.ai uses.
+         * Android keeps the ordinary-link-to-browser behaviour, but only
+         * for a plain external link on a logged-in muse.ai page:
+         *
+         * - subframes NEVER eject (an IdP/captcha iframe navigating is
+         *   not the user leaving; the old code threw those to the browser
+         *   too, since it never checked isForMainFrame);
+         * - inside the login popup every http(s) host stays in-app until
+         *   muse.ai or Close (host shown in the popup bar);
+         * - in the main view, a hop to a known auth host, a hop while a
+         *   sign-in is armed / the account has no session yet, and any
+         *   hop while already off muse.ai (mid-flow, e.g. arrived via a
+         *   server redirect, which Android never reports here) all stay
+         *   in-app;
+         * - non-http(s) schemes (intent://, fb://, market://) are
+         *   blocked, never handed to another app mid-login: an IdP
+         *   "open in app" bounce would strand the flow outside the
+         *   account's profile. about:/blob:/data: load as before.
+         *
+         * Server-side redirects and POST form submits never reach this
+         * callback on Android, so they already stayed in-app; an ejection
+         * to the browser could only ever come from a client-side GET
+         * navigation (link, JS location, GET form, meta refresh) or the
+         * old popup onPageStarted backstop. Both are contained above.
+         * Logging is host + decision only, never path/query/token.
+         */
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
             val url = request?.url ?: return false
-            val host = url.host ?: ""
-            // muse.ai + the login IdPs stay in-app (desktop rule); the rest
-            // goes to the real browser, like iOS -> Safari.
-            if (url.scheme == "about" || isInAppHost(host)) return false
-            if (url.scheme == "http" || url.scheme == "https") {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, url)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } catch (e: Exception) { /* no browser */ }
-                // A popup that navigated out has done its job; close it
-                // (posted — never destroy a WebView inside its own
-                // navigation callback).
-                if (view != null && popups[accountId] === view) view.post { closePopup(accountId) }
+            val host = url.host?.lowercase(Locale.ROOT) ?: ""
+            val scheme = url.scheme?.lowercase(Locale.ROOT) ?: ""
+            if (request.isForMainFrame == false) {
+                Log.d(NAV_TAG, "decision=in-app-subframe host=$host")
+                return false
+            }
+            if (scheme == "about" || scheme == "blob" || scheme == "data") return false
+            if (scheme != "http" && scheme != "https") {
+                Log.d(NAV_TAG, "decision=blocked-scheme scheme=$scheme host=$host")
                 return true
             }
-            return false
+            val inPopup = view != null && popups[accountId] === view
+            if (inPopup) {
+                Log.d(NAV_TAG, "decision=in-app-popup host=$host")
+                return false
+            }
+            if (isInAppHost(host)) {
+                if (!isMuseHost(host)) armAuthFlow(accountId)
+                Log.d(NAV_TAG, "decision=in-app-auth host=$host")
+                return false
+            }
+            val currentHost = view?.url?.let { Uri.parse(it).host }
+                ?.lowercase(Locale.ROOT) ?: ""
+            if (currentHost.isNotEmpty() && !isMuseHost(currentHost)) {
+                // Already off muse.ai: mid auth-flow (however we got here,
+                // including a server redirect this callback never saw).
+                // Contain until the flow lands back on muse.ai.
+                Log.d(NAV_TAG, "decision=in-app-containment from=$currentHost host=$host")
+                return false
+            }
+            if (isAuthArmed(accountId)) {
+                // First hop of a sign-in the user asked for (or a fresh /
+                // logged-out account): this IS the login leaving for its
+                // IdP, whatever host that is this month.
+                Log.d(NAV_TAG, "decision=in-app-armed host=$host")
+                return false
+            }
+            // Ordinary external link on a logged-in muse.ai page.
+            Log.d(NAV_TAG, "decision=external host=$host")
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, url)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) { /* no browser */ }
+            return true
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-            // Backstop for popup loads only: the first window.open() URL is
-            // delivered via WebViewTransport and may bypass
-            // shouldOverrideUrlLoading on some WebView versions. If a popup
-            // somehow started a non-auth page, eject it and close the popup
-            // instead of letting an outside site load inside the app.
-            // (Main-frame only — subframes never reach here.)
-            if (view != null && popups[accountId] === view && url != null) {
-                val u = Uri.parse(url)
-                val host = u.host ?: ""
-                if ((u.scheme == "http" || u.scheme == "https") && !isInAppHost(host)) {
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, u)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    } catch (e: Exception) { /* no browser */ }
-                    view.stopLoading()
-                    view.post { closePopup(accountId) }
-                }
-            }
+            // No ejection backstop any more: the popup's first
+            // window.open() URL may bypass shouldOverrideUrlLoading, and
+            // under containment that is fine: it loads in the popup,
+            // whose bar shows the host. This callback now only reports
+            // the host (bar + log) so a contained page is never anonymous.
+            if (view == null || url == null) return
+            val host = Uri.parse(url).host?.lowercase(Locale.ROOT)
+            val where = if (popups[accountId] === view) "popup" else "main"
+            Log.d(NAV_TAG, "decision=page-started where=$where host=${host ?: ""}")
+            onHostChanged?.invoke(accountId, view, host)
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {

@@ -20,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
@@ -82,6 +83,12 @@ class MainActivity : Activity() {
     private var popupLayer: FrameLayout? = null
     private var activePopupAccountId: String? = null
     private var activePopupView: WebView? = null
+    // Anti-phishing host labels (auth-flow containment keeps unknown IdP
+    // hosts in-app, so the current host is always on screen): one in the
+    // popup bar, one under the account bar. Host only, never a full URL.
+    private var popupHostLabel: TextView? = null
+    private var accountHostLabel: TextView? = null
+    private var accountHostAccountId: String? = null
 
     companion object {
         private const val REQ_IMPORT_FILE = 41
@@ -135,6 +142,13 @@ class MainActivity : Activity() {
         webViews.fileChooserHandler = { callback, params -> openWebFileChooser(callback, params) }
         webViews.onPopupOpened = { accountId, popup -> showPopup(accountId, popup) }
         webViews.onPopupClosed = { accountId, popup -> hidePopup(accountId, popup) }
+        webViews.onHostChanged = { accountId, view, host ->
+            if (view === activePopupView) {
+                popupHostLabel?.text = host?.let { "Sign in \u00b7 $it" } ?: "Sign in"
+            } else if (accountId == accountHostAccountId) {
+                accountHostLabel?.text = host ?: ""
+            }
+        }
 
         webLayer = FrameLayout(this)
         uiLayer = FrameLayout(this)
@@ -288,7 +302,9 @@ class MainActivity : Activity() {
             setBackgroundColor(ui.card)
             setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
         }
-        bar.addView(ui.label("Sign in", 16f, ui.text, true), ui.lp(0, weight = 1f))
+        val hostLabel = ui.label("Sign in", 16f, ui.text, true)
+        popupHostLabel = hostLabel
+        bar.addView(hostLabel, ui.lp(0, weight = 1f))
         bar.addView(ui.button("Close") { webViews.closePopup(accountId) }, ui.lp(ui.wrap))
 
         val col = LinearLayout(this).apply {
@@ -305,6 +321,7 @@ class MainActivity : Activity() {
         if (activePopupView !== popup) return
         activePopupAccountId = null
         activePopupView = null
+        popupHostLabel = null
         popupLayer?.removeAllViews()
         popupLayer?.visibility = View.GONE
     }
@@ -472,7 +489,16 @@ class MainActivity : Activity() {
             val accHead = ui.row()
             accHead.addView(ui.label("Accounts", 17f, ui.text, true))
             accHead.addView(ui.countPill("$n"), ui.lp(ui.wrap, start = 8))
-            accHead.addView(ui.spacer(0), ui.lp(0, weight = 1f))
+            // Height must be an explicit 0, never WRAP_CONTENT: spacer() is a
+            // plain View, and a plain View measured AT_MOST takes the whole
+            // spec size (View.getDefaultSize), so lp(0, weight = 1f) — whose
+            // height defaults to WRAP_CONTENT — inflated this row to all the
+            // height left in the viewport whenever the dashboard content was
+            // shorter than the screen (fillViewport remeasure), pushing the
+            // account cards below the fold with no scroll range. With two
+            // accounts the content exceeded the viewport, no remeasure
+            // happened, and the cards appeared — the reported bug.
+            accHead.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
             accHead.addView(ui.textButton("Manage") { manageSelected.clear(); show(Screen.Manage) })
             col.addView(accHead)
             col.addView(ui.spacer(12))
@@ -563,6 +589,15 @@ class MainActivity : Activity() {
             setBackgroundColor(ui.bg)
         }
         col.addView(bar, LinearLayout.LayoutParams(ui.match, ui.wrap))
+        // Current host, always visible: a contained sign-in may be on an
+        // IdP host inside this view, and the user must see which one.
+        val hostLabel = ui.mutedLabel(
+            view.url?.let { Uri.parse(it).host } ?: "muse.ai", 11f)
+        hostLabel.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(4))
+        hostLabel.setBackgroundColor(ui.card)
+        accountHostLabel = hostLabel
+        accountHostAccountId = acc.id
+        col.addView(hostLabel, LinearLayout.LayoutParams(ui.match, ui.wrap))
         col.addView(view, LinearLayout.LayoutParams(ui.match, 0, 1f))
         return col
     }
@@ -609,6 +644,10 @@ class MainActivity : Activity() {
                 colorHex = accountPalette[store.accounts.size % accountPalette.size]
             )
             store.accounts.add(acc); store.saveAccounts()
+            // The user explicitly asked to sign in: arm auth-flow
+            // containment so the login's first hop stays in-app whatever
+            // IdP host muse.ai sends it to.
+            webViews.armAuthFlow(acc.id)
             show(Screen.Account(acc.id))
         })
         col.addView(ui.spacer(24))
