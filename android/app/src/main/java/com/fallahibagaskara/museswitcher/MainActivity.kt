@@ -77,6 +77,11 @@ class MainActivity : Activity() {
 
     private var pendingExport: String? = null
     private var webFileCallback: ValueCallback<Array<Uri>>? = null
+    // Login popup overlay (window.open / target=_blank, BUG 2): the layer and
+    // the one popup currently shown in it, if any.
+    private var popupLayer: FrameLayout? = null
+    private var activePopupAccountId: String? = null
+    private var activePopupView: WebView? = null
 
     companion object {
         private const val REQ_IMPORT_FILE = 41
@@ -128,13 +133,17 @@ class MainActivity : Activity() {
             }
         }
         webViews.fileChooserHandler = { callback, params -> openWebFileChooser(callback, params) }
+        webViews.onPopupOpened = { accountId, popup -> showPopup(accountId, popup) }
+        webViews.onPopupClosed = { accountId, popup -> hidePopup(accountId, popup) }
 
         webLayer = FrameLayout(this)
         uiLayer = FrameLayout(this)
+        popupLayer = FrameLayout(this).apply { visibility = View.GONE }
         val root = FrameLayout(this)
         root.setBackgroundColor(ui.bg)
         root.addView(webLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         root.addView(uiLayer, FrameLayout.LayoutParams(ui.match, ui.match))
+        root.addView(popupLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         setContentView(root)
         show(Screen.Dashboard)
     }
@@ -146,6 +155,9 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        // A login popup closes first; only then does Back mean "leave the page".
+        val popupId = activePopupAccountId
+        if (popupId != null) { webViews.closePopup(popupId); return }
         when (val s = screen) {
             Screen.Dashboard -> super.onBackPressed()
             is Screen.Account -> {
@@ -259,6 +271,44 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---- Login popup (window.open / target=_blank), same-profile ----
+
+    private fun showPopup(accountId: String, popup: WebView) {
+        val layer = popupLayer ?: return
+        // One popup visible at a time; a replaced popup is destroyed by the
+        // manager, which calls hidePopup first, so detach anything stale.
+        layer.removeAllViews()
+        activePopupAccountId = accountId
+        activePopupView = popup
+        (popup.parent as? ViewGroup)?.removeView(popup)
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(ui.card)
+            setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
+        }
+        bar.addView(ui.label("Sign in", 16f, ui.text, true), ui.lp(0, weight = 1f))
+        bar.addView(ui.button("Close") { webViews.closePopup(accountId) }, ui.lp(ui.wrap))
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ui.bg)
+        }
+        col.addView(bar, LinearLayout.LayoutParams(ui.match, ui.wrap))
+        col.addView(popup, LinearLayout.LayoutParams(ui.match, 0, 1f))
+        layer.addView(col, FrameLayout.LayoutParams(ui.match, ui.match))
+        layer.visibility = View.VISIBLE
+    }
+
+    private fun hidePopup(accountId: String, popup: WebView) {
+        if (activePopupView !== popup) return
+        activePopupAccountId = null
+        activePopupView = null
+        popupLayer?.removeAllViews()
+        popupLayer?.visibility = View.GONE
+    }
+
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     private fun alert(title: String, message: String) {
@@ -288,96 +338,185 @@ class MainActivity : Activity() {
         val snap = store.quota[acc.id]
         val col = ui.column()
         if (snap == null) {
-            col.addView(ui.mutedLabel(
-                if (webViews.quota.isRefreshing(acc.id)) "Checking quota…"
-                else "Quota not checked yet — open the account once."
-            ))
+            // iOS quotaSection, unchecked: tinted box, "Open to check quota · last opened …".
+            val box = ui.row()
+            box.background = ui.rounded(ui.line, 12)
+            box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
+            box.addView(ui.mutedLabel("◉", 15f))
+            val text = if (webViews.quota.isRefreshing(acc.id)) "Checking quota…"
+            else "Open to check quota" + (acc.lastOpenedAt?.let { " · last opened " + ui.relativeTime(it) } ?: "")
+            box.addView(ui.mutedLabel(text, 15f), ui.lp(0, weight = 1f, start = 8))
+            col.addView(box)
             return col
         }
+        // One QuotaMeter per row, like iOS Theme.QuotaMeter: label + "% left"
+        // on top, the bar under it, then value + subtext as a caption.
         fun addRow(label: String?, value: String?, sub: String?, remaining: Int?) {
             if (label == null && value == null) return
             val r = ui.row()
-            r.addView(ui.label(label ?: "Quota", 13f, ui.muted, true), ui.lp(0, weight = 1f))
-            r.addView(ui.label(value ?: "", 13f, ui.text, true))
+            r.addView(ui.label(label ?: "Quota", 15f, ui.text, true), ui.lp(0, weight = 1f))
+            if (remaining != null) {
+                r.addView(ui.label("$remaining% left", 15f, ui.quotaColor(remaining), true))
+            } else if (!value.isNullOrEmpty()) {
+                r.addView(ui.label(value, 15f, ui.text, true))
+            }
             col.addView(r)
             if (remaining != null) {
-                col.addView(ui.spacer(4)); col.addView(ui.quotaBar(remaining))
+                col.addView(ui.spacer(6)); col.addView(ui.quotaBar(remaining))
             }
-            if (!sub.isNullOrEmpty()) {
-                col.addView(ui.spacer(3)); col.addView(ui.mutedLabel(sub, 12f))
+            val detail = listOfNotNull(
+                if (remaining != null) value?.takeIf { it.isNotBlank() } else null,
+                sub?.takeIf { it.isNotBlank() }
+            ).joinToString(" · ")
+            if (detail.isNotEmpty()) {
+                col.addView(ui.spacer(6)); col.addView(ui.mutedLabel(detail, 12f))
             }
-            col.addView(ui.spacer(8))
+            col.addView(ui.spacer(12))
         }
         addRow(snap.planLabel, snap.planValue, snap.planSubtext, snap.planRemainingPercent)
         addRow(snap.extraLabel, snap.extraValue, snap.extraSubtext, snap.extraRemainingPercent)
-        val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
         col.addView(ui.mutedLabel(
-            (if (webViews.quota.isRefreshing(acc.id)) "Refreshing… · " else "") +
-                "Checked " + fmt.format(Date(snap.checkedAt)), 11f
+            "◷ " + (if (webViews.quota.isRefreshing(acc.id)) "Refreshing… · " else "") +
+                "Checked " + ui.relativeTime(snap.checkedAt), 12f
         ))
         return col
     }
 
     private fun dashboardScreen(): View {
         val col = ui.column()
-        col.addView(ui.title("Muse Switcher", 27f))
-        col.addView(ui.spacer(4))
-        col.addView(ui.mutedLabel("Every account keeps its own isolated session, with the real desktop muse.ai."))
+        // iOS navigation title + "+" toolbar button.
+        val titleRow = ui.row()
+        titleRow.addView(ui.title("Muse Switcher", 27f), ui.lp(0, weight = 1f))
+        titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.wrap))
+        col.addView(titleRow)
         col.addView(ui.spacer(16))
 
-        // Most quota left, like the iOS dashboard summary.
-        val best = store.accounts.mapNotNull { acc ->
-            store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
-        }.maxByOrNull { it.second }
-        if (best != null) {
-            val inner = ui.column()
-            inner.addView(ui.mutedLabel("MOST QUOTA LEFT", 11f))
-            inner.addView(ui.spacer(6))
-            val r = ui.row()
-            r.addView(ui.avatar(best.first.name, best.first.colorHex, 38))
-            r.addView(ui.label("  ${best.first.name}", 17f, ui.text, true), ui.lp(0, weight = 1f))
-            r.addView(ui.label("${best.second}% left", 17f, ui.accent, true))
-            inner.addView(r)
-            col.addView(ui.cardView(inner) { show(Screen.Account(best.first.id)) })
-            col.addView(ui.spacer(14))
-        }
-
-        val actions1 = ui.row()
-        actions1.addView(ui.button("+ Account", primary = true) { show(Screen.AddAccount) },
-            ui.lp(0, weight = 1f, end = 8))
-        actions1.addView(ui.button("Group chats") { show(Screen.Groups) }, ui.lp(0, weight = 1f))
-        col.addView(actions1)
-        col.addView(ui.spacer(8))
-        val actions2 = ui.row()
-        actions2.addView(ui.button("↻ Quota") { refreshLiveQuota() }, ui.lp(0, weight = 1f, end = 8))
-        actions2.addView(ui.button("Manage") { manageSelected.clear(); show(Screen.Manage) },
-            ui.lp(0, weight = 1f, end = 8))
-        actions2.addView(ui.button("Backup") { backupMenu() }, ui.lp(0, weight = 1f))
-        col.addView(actions2)
-        col.addView(ui.spacer(18))
-
         if (store.accounts.isEmpty()) {
-            col.addView(ui.cardView(ui.column(
-                ui.label("No accounts yet", 17f, ui.text, true),
-                ui.spacer(6),
-                ui.mutedLabel("Add your first Muse account and switch between accounts without logging in again. Each one keeps its own isolated session, with the real desktop muse.ai.")
-            )))
-        }
-        for (acc in store.accounts) {
-            val inner = ui.column()
-            val r = ui.row()
-            r.addView(ui.avatar(acc.name, acc.colorHex))
-            val names = ui.column()
-            names.addView(ui.label(acc.name, 17f, ui.text, true))
-            names.addView(ui.mutedLabel(acc.email ?: if (acc.cookies.isNotEmpty()) "Session saved" else "Sign in once to save the session", 12f))
-            r.addView(names, ui.lp(0, weight = 1f, start = 12))
-            r.addView(ui.label("›", 22f, ui.muted))
-            inner.addView(r)
-            inner.addView(ui.spacer(10))
-            inner.addView(quotaRows(acc))
-            col.addView(ui.cardView(inner) { show(Screen.Account(acc.id)) })
+            // iOS emptyState.
+            val empty = ui.column()
+            empty.gravity = Gravity.CENTER_HORIZONTAL
+            empty.addView(ui.gradientTile("👥", 84, 34f, 42))
+            empty.addView(ui.spacer(16))
+            empty.addView(ui.label("No accounts yet", 20f, ui.text, true))
+            empty.addView(ui.spacer(6))
+            val desc = ui.mutedLabel(
+                "Add your first Muse account and switch between accounts without logging in again. " +
+                    "Each one keeps its own isolated session, with the real desktop muse.ai.", 15f)
+            desc.gravity = Gravity.CENTER
+            empty.addView(desc)
+            empty.addView(ui.spacer(16))
+            empty.addView(ui.button("+ Add account", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.match))
+            empty.addView(ui.spacer(8))
+            empty.addView(ui.textButton("Import a backup instead") { pickImportFile() })
+            col.addView(ui.cardView(empty))
+            col.addView(ui.spacer(24))
+        } else {
+            // ---- Summary card (iOS DashboardView.summaryCard) ----
+            val n = store.accounts.size
+            val heroInner = ui.column()
+            val headRow = ui.row()
+            val headCol = ui.column()
+            headCol.addView(ui.whiteLabel(if (n == 1) "1 account" else "$n accounts", 20f, bold = true))
+            headCol.addView(ui.spacer(2))
+            val loggedIn = store.accounts.count { it.cookies.isNotEmpty() }
+            val checked = store.accounts.count { store.quota[it.id] != null }
+            headCol.addView(ui.whiteLabel("$loggedIn logged in · $checked quota checked", 15f, alpha = 217))
+            headRow.addView(headCol, ui.lp(0, weight = 1f))
+            if (webViews.liveIds().isNotEmpty()) {
+                val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
+                val pill = ui.ghostPillButton(if (refreshing) "↻ Refreshing…" else "↻ Quota") { refreshLiveQuota() }
+                if (refreshing) { pill.isEnabled = false; pill.alpha = 0.6f }
+                headRow.addView(pill)
+            }
+            heroInner.addView(headRow)
+            heroInner.addView(ui.spacer(14))
+            heroInner.addView(ui.dividerWhite())
+            heroInner.addView(ui.spacer(14))
+            val best = store.accounts.mapNotNull { acc ->
+                store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
+            }.maxByOrNull { it.second }
+            if (best != null) {
+                val r = ui.row()
+                r.addView(ui.ghostCircle("⚡", 36, 16f))
+                val bestCol = ui.column()
+                bestCol.addView(ui.whiteLabel("Most quota left", 12f, alpha = 217, bold = true))
+                bestCol.addView(ui.spacer(1))
+                bestCol.addView(ui.whiteLabel("${best.first.name} — ${best.second}% left", 17f, bold = true))
+                r.addView(bestCol, ui.lp(0, weight = 1f, start = 12))
+                r.addView(ui.whitePillButton("Open") { show(Screen.Account(best.first.id)) })
+                heroInner.addView(r)
+            } else {
+                val r = ui.row()
+                r.addView(ui.whiteLabel("◉", 15f, alpha = 230))
+                r.addView(ui.whiteLabel(
+                    "Open an account and its quota will show up here.", 15f, alpha = 230),
+                    ui.lp(0, weight = 1f, start = 8))
+                heroInner.addView(r)
+            }
+            col.addView(ui.heroCard(heroInner))
+            col.addView(ui.spacer(24))
+
+            // ---- Group Chats card (iOS DashboardView.groupChatsCard) ----
+            val gcInner = ui.row()
+            gcInner.addView(ui.gradientTile("👥", 52, 22f))
+            val gcCol = ui.column()
+            gcCol.addView(ui.label("Group Chats", 17f, ui.text, true))
+            gcCol.addView(ui.spacer(2))
+            gcCol.addView(ui.mutedLabel("Your groups, with @mentions, roles, review and A2A relay.", 15f))
+            gcInner.addView(gcCol, ui.lp(0, weight = 1f, start = 14))
+            gcInner.addView(ui.label("›", 22f, ui.muted))
+            col.addView(ui.cardView(gcInner) { show(Screen.Groups) })
+            col.addView(ui.spacer(24))
+
+            // ---- Accounts header (iOS DashboardView.accountsSection) ----
+            val accHead = ui.row()
+            accHead.addView(ui.label("Accounts", 17f, ui.text, true))
+            accHead.addView(ui.countPill("$n"), ui.lp(ui.wrap, start = 8))
+            accHead.addView(ui.spacer(0), ui.lp(0, weight = 1f))
+            accHead.addView(ui.textButton("Manage") { manageSelected.clear(); show(Screen.Manage) })
+            col.addView(accHead)
             col.addView(ui.spacer(12))
+
+            for (acc in store.accounts) {
+                val inner = ui.column()
+                val r = ui.row()
+                r.addView(ui.avatar(acc.name, acc.colorHex, 52))
+                val names = ui.column()
+                names.addView(ui.label(acc.name, 17f, ui.text, true))
+                names.addView(ui.mutedLabel(
+                    acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in", 15f))
+                r.addView(names, ui.lp(0, weight = 1f, start = 12))
+                if (webViews.quota.isRefreshing(acc.id)) {
+                    r.addView(ui.mutedLabel("…", 17f))
+                } else {
+                    r.addView(ui.label("›", 22f, ui.muted))
+                }
+                inner.addView(r)
+                inner.addView(ui.spacer(14))
+                inner.addView(quotaRows(acc))
+                col.addView(ui.cardView(inner) { show(Screen.Account(acc.id)) })
+                col.addView(ui.spacer(12))
+            }
         }
+
+        // ---- Backup (iOS DashboardView.backupSection; Android's dialog covers export + import) ----
+        col.addView(ui.spacer(12))
+        col.addView(ui.label("Backup", 17f, ui.text, true))
+        col.addView(ui.spacer(12))
+        val bkInner = ui.row()
+        bkInner.addView(ui.colorTile("⇪", "#007AFF", 36, 18f, 9))
+        val bkCol = ui.column()
+        bkCol.addView(ui.label("Export / Import backup", 15f, ui.text, true))
+        bkCol.addView(ui.mutedLabel("Plain cookies backup (JSON)", 12f))
+        bkInner.addView(bkCol, ui.lp(0, weight = 1f, start = 12))
+        bkInner.addView(ui.label("›", 22f, ui.muted))
+        col.addView(ui.cardView(bkInner) { backupMenu() })
+        col.addView(ui.spacer(8))
+        col.addView(ui.mutedLabel(
+            "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
+                "so you can move accounts between devices.", 12f))
+
+        col.addView(ui.spacer(12))
         col.addView(ui.mutedLabel("Muse Switcher 1.7.5 · Android", 11f))
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))

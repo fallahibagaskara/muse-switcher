@@ -3,7 +3,9 @@ package com.fallahibagaskara.museswitcher
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -21,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -49,6 +52,24 @@ class WebViewManager(
         // and a mismatched UA-CH set is worse than Chromium's default.
         const val DESKTOP_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+        /**
+         * Hosts that stay inside the app — the desktop macOS rule, verbatim
+         * (AppController.createWebViewWith): muse.ai, meta.com, facebook.com
+         * (exact + subdomains) and any host CONTAINING google.com / apple.com
+         * (desktop uses contains, not a suffix — kept exactly, not loosened:
+         * accounts.google.com, appleid.apple.com, idmsa.apple.com, and the
+         * same contains() quirk desktop has, e.g. a host like
+         * google.com.evil.com also matches there). Everything else http(s)
+         * goes to the external browser.
+         */
+        fun isInAppHost(host: String?): Boolean {
+            val h = host?.lowercase(Locale.ROOT).orEmpty()
+            if (h.isEmpty()) return false
+            return h == "muse.ai" || h.endsWith(".muse.ai")
+                || h == "meta.com" || h.endsWith(".meta.com")
+                || h == "facebook.com" || h.endsWith(".facebook.com")
+                || h.contains("google.com") || h.contains("apple.com")
+        }
         /** Live manual-switch WebViews kept at most; group waves are protected. */
         const val MAX_CACHED = 4
         /**
@@ -94,44 +115,7 @@ class WebViewManager(
             lastUsed[account.id] = System.currentTimeMillis()
             return it
         }
-        val profile = profile(account.id)
-        val view = WebView(context)
-        // Before settings, clients, scripts or any load: bind the profile.
-        WebViewCompat.setProfile(view, account.id)
-        val s = view.settings
-        s.javaScriptEnabled = true
-        s.domStorageEnabled = true
-        s.userAgentString = DESKTOP_UA
-        s.useWideViewPort = true
-        s.loadWithOverviewMode = true
-        s.builtInZoomControls = true
-        s.displayZoomControls = false
-        s.mediaPlaybackRequiresUserGesture = false
-        s.setSupportMultipleWindows(false)
-        s.javaScriptCanOpenWindowsAutomatically = false
-        profile.cookieManager.setAcceptCookie(true)
-        profile.cookieManager.setAcceptThirdPartyCookies(view, true)
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            // Quota runtime at document start, like the WKUserScript on iOS.
-            // The script itself also refuses non-muse.ai / non-https pages.
-            WebViewCompat.addDocumentStartJavaScript(
-                view, scripts.quota,
-                setOf("https://muse.ai", "https://*.muse.ai")
-            )
-        }
-        view.webViewClient = Client(account.id)
-        view.webChromeClient = object : WebChromeClient() {
-            override fun onShowFileChooser(
-                webView: WebView?,
-                filePathCallback: ValueCallback<Array<Uri>>?,
-                fileChooserParams: FileChooserParams?
-            ): Boolean {
-                val handler = fileChooserHandler
-                return if (handler != null && filePathCallback != null && fileChooserParams != null) {
-                    handler(filePathCallback, fileChooserParams)
-                } else false
-            }
-        }
+        val view = newAccountWebView(account.id)
         webViews[account.id] = view
         lastUsed[account.id] = System.currentTimeMillis()
         evictIfNeeded(keep = account.id)
@@ -152,6 +136,87 @@ class WebViewManager(
         return view
     }
 
+    /**
+     * Builds a WebView bound to one account's profile — the SINGLE construction
+     * path for both the account's main view and any login popup (window.open).
+     * The profile is bound FIRST, before settings/clients/scripts/any load,
+     * and the accountId comes from the caller (the Client/Chrome that owns
+     * this view), never from a URL or a "current account" global — so a popup
+     * can only ever share the profile of the account that opened it.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun newAccountWebView(accountId: String): WebView {
+        val profile = profile(accountId)
+        val view = WebView(context)
+        // Before settings, clients, scripts or any load: bind the profile.
+        WebViewCompat.setProfile(view, accountId)
+        val s = view.settings
+        s.javaScriptEnabled = true
+        s.domStorageEnabled = true
+        s.userAgentString = DESKTOP_UA
+        s.useWideViewPort = true
+        s.loadWithOverviewMode = true
+        s.builtInZoomControls = true
+        s.displayZoomControls = false
+        s.mediaPlaybackRequiresUserGesture = false
+        // Popups on: Muse login opens the IdP in a new window (window.open /
+        // target=_blank). With these off, onCreateWindow never fires and the
+        // login tap silently does nothing.
+        s.setSupportMultipleWindows(true)
+        s.javaScriptCanOpenWindowsAutomatically = true
+        profile.cookieManager.setAcceptCookie(true)
+        profile.cookieManager.setAcceptThirdPartyCookies(view, true)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            // Quota runtime at document start, like the WKUserScript on iOS.
+            // The script itself also refuses non-muse.ai / non-https pages.
+            WebViewCompat.addDocumentStartJavaScript(
+                view, scripts.quota,
+                setOf("https://muse.ai", "https://*.muse.ai")
+            )
+        }
+        view.webViewClient = Client(accountId)
+        view.webChromeClient = Chrome(accountId)
+        return view
+    }
+
+    /** Active login popup per account (at most one — a second window.open replaces it). */
+    private val popups = mutableMapOf<String, WebView>()
+    /** MainActivity shows/hides the popup overlay; null until it wires up. */
+    var onPopupOpened: ((String, WebView) -> Unit)? = null
+    var onPopupClosed: ((String, WebView) -> Unit)? = null
+
+    /** The account's live login popup, if one is open. */
+    fun popupFor(accountId: String): WebView? = popups[accountId]
+
+    /**
+     * Creates the login popup for [accountId] on the SAME profile as the
+     * account's main view: newAccountWebView binds setProfile with the
+     * identical accountId string before anything loads, so the popup's
+     * cookies land in this account's profile — never the default / global
+     * profile (which this app never uses for accounts) and never another
+     * account's. Proof is structural: there is exactly one setProfile call
+     * site (newAccountWebView) and both callers pass the accountId captured
+     * by their owning Client/Chrome — no URL, no global, no parameter the
+     * page can influence.
+     */
+    private fun createPopup(accountId: String): WebView {
+        closePopup(accountId) // at most one popup per account; replace, don't stack
+        val popup = newAccountWebView(accountId)
+        popups[accountId] = popup
+        return popup
+    }
+
+    /** Closes and destroys the account's popup; the profile (the login) is untouched. */
+    fun closePopup(accountId: String) {
+        val popup = popups.remove(accountId) ?: return
+        onPopupClosed?.invoke(accountId, popup)
+        try {
+            popup.stopLoading()
+            (popup.parent as? android.view.ViewGroup)?.removeView(popup)
+            popup.destroy()
+        } catch (e: Exception) { /* already gone */ }
+    }
+
     private fun evictIfNeeded(keep: String) {
         val protectedSet = protectedIds() + keep
         while (webViews.size > MAX_CACHED) {
@@ -163,6 +228,7 @@ class WebViewManager(
 
     /** Drops the WebView from memory; the profile (the login) is untouched. */
     fun discard(accountId: String) {
+        closePopup(accountId) // a popup must never outlive its account's view
         val view = webViews.remove(accountId) ?: return
         ready.remove(accountId)
         lastUsed.remove(accountId)
@@ -262,23 +328,117 @@ class WebViewManager(
         return true
     }
 
+    private inner class Chrome(private val accountId: String) : WebChromeClient() {
+        override fun onShowFileChooser(
+            webView: WebView?,
+            filePathCallback: ValueCallback<Array<Uri>>?,
+            fileChooserParams: FileChooserParams?
+        ): Boolean {
+            val handler = fileChooserHandler
+            return if (handler != null && filePathCallback != null && fileChooserParams != null) {
+                handler(filePathCallback, fileChooserParams)
+            } else false
+        }
+
+        override fun onCreateWindow(
+            view: WebView?,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: Message?
+        ): Boolean {
+            // Android hands us NO target URL here (unlike macOS
+            // createWebViewWith, which gets navigationAction.request.url).
+            // The URL arrives later as a load into the transport WebView,
+            // where Client.shouldOverrideUrlLoading (plus the onPageStarted
+            // backstop) enforces the same in-app host rule — a non-auth
+            // first navigation is ejected to the external browser and the
+            // popup closed there. So create the popup unconditionally, on
+            // this account's profile; the host gate runs one step later,
+            // not never.
+            val msg = resultMsg ?: return false
+            val transport = msg.obj as? WebView.WebViewTransport ?: return false
+            val popup = createPopup(accountId)
+            transport.webView = popup
+            msg.sendToTarget()
+            onPopupOpened?.invoke(accountId, popup)
+            return true
+        }
+
+        override fun onCloseWindow(view: WebView?) {
+            // JS window.close() from the popup (e.g. the IdP closing itself
+            // after redirecting back). Only ever closes this account's popup.
+            if (view != null && popups[accountId] === view) closePopup(accountId)
+        }
+    }
+
     private inner class Client(private val accountId: String) : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
             val url = request?.url ?: return false
             val host = url.host ?: ""
-            if (url.scheme == "about" || host == "muse.ai" || host.endsWith(".muse.ai")) return false
+            // muse.ai + the login IdPs stay in-app (desktop rule); the rest
+            // goes to the real browser, like iOS -> Safari.
+            if (url.scheme == "about" || isInAppHost(host)) return false
             if (url.scheme == "http" || url.scheme == "https") {
-                // Outside muse.ai goes to the real browser, like iOS -> Safari.
                 try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, url)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 } catch (e: Exception) { /* no browser */ }
+                // A popup that navigated out has done its job; close it
+                // (posted — never destroy a WebView inside its own
+                // navigation callback).
+                if (view != null && popups[accountId] === view) view.post { closePopup(accountId) }
                 return true
             }
             return false
         }
 
+        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            // Backstop for popup loads only: the first window.open() URL is
+            // delivered via WebViewTransport and may bypass
+            // shouldOverrideUrlLoading on some WebView versions. If a popup
+            // somehow started a non-auth page, eject it and close the popup
+            // instead of letting an outside site load inside the app.
+            // (Main-frame only — subframes never reach here.)
+            if (view != null && popups[accountId] === view && url != null) {
+                val u = Uri.parse(url)
+                val host = u.host ?: ""
+                if ((u.scheme == "http" || u.scheme == "https") && !isInAppHost(host)) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, u)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (e: Exception) { /* no browser */ }
+                    view.stopLoading()
+                    view.post { closePopup(accountId) }
+                }
+            }
+        }
+
         override fun onPageFinished(view: WebView?, url: String?) {
+            if (view != null && popups[accountId] === view) {
+                // Login popup landed back on muse.ai: the OAuth round-trip is
+                // done and the session cookies are already in this account's
+                // profile (popup and main view share it). Close the popup and
+                // bring the main view to the same place so the login shows
+                // there. Posted so the popup is not destroyed inside its own
+                // callback. A plain "/" landing keeps the main view where it
+                // was (reload); any other muse.ai path loads there instead.
+                val host = url?.let { Uri.parse(it).host }.orEmpty()
+                if (host == "muse.ai" || host.endsWith(".muse.ai")) {
+                    view.post {
+                        val main = webViews[accountId]
+                        closePopup(accountId)
+                        if (main != null && webViews[accountId] === main) {
+                            val dest = url ?: MUSE_URL
+                            val path = Uri.parse(dest).path
+                            if (main.url == null) main.loadUrl(MUSE_URL)
+                            else if (path.isNullOrEmpty() || path == "/") main.reload()
+                            else main.loadUrl(dest)
+                        }
+                        scope.launch { delay(1000); syncMirror(accountId) }
+                    }
+                }
+                return
+            }
             if (view == null || webViews[accountId] !== view) return
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 // Old WebView without document-start scripts: inject late.

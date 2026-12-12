@@ -4,9 +4,14 @@ import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.view.Gravity
@@ -37,6 +42,33 @@ class Ui(val activity: Activity) {
     val line = if (dark) Color.parseColor("#2A2E3E") else Color.parseColor("#E3E6EE")
     val accent = Color.parseColor("#2462EA")
     val danger = Color.parseColor("#DC2626")
+
+    // iOS AppTheme.heroGradient: SwiftUI .indigo -> .blue, top-leading to
+    // bottom-trailing. Used for the dashboard summary card and icon tiles.
+    val heroStart = Color.parseColor("#5856D6")
+    val heroEnd = Color.parseColor("#007AFF")
+    val indigo = heroStart
+
+    /** Quota color by how much is LEFT (iOS AppTheme.quotaColor): red <= 10, orange <= 30, else green. */
+    fun quotaColor(remainingPercent: Int): Int = when {
+        remainingPercent <= 10 -> Color.parseColor("#EF4444")
+        remainingPercent <= 30 -> Color.parseColor("#F59E0B")
+        else -> Color.parseColor("#22C55E")
+    }
+
+    /** "5 min ago", "2 hr ago", "yesterday" — Android mirror of iOS
+     *  AppTheme.relativeText (RelativeDateTimeFormatter, short style). */
+    fun relativeTime(millis: Long): String {
+        val diff = System.currentTimeMillis() - millis
+        if (diff < 60_000) return "just now"
+        val min = diff / 60_000
+        if (min < 60) return "$min min ago"
+        val hr = min / 60
+        if (hr < 24) return "$hr hr ago"
+        val days = hr / 24
+        if (days == 1L) return "yesterday"
+        return "$days days ago"
+    }
 
     fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
 
@@ -88,7 +120,7 @@ class Ui(val activity: Activity) {
     fun cardView(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card, 18, line)
+            background = rounded(card, 20, line)
             setPadding(dp(16), dp(14), dp(16), dp(14))
             elevation = dp(1).toFloat()
             addView(content)
@@ -167,7 +199,8 @@ class Ui(val activity: Activity) {
         return scroll(col)
     }
 
-    /** Quota bar: remaining percent, green > 40, orange > 15, red below. */
+    /** Quota bar: remaining percent, filled with what is LEFT, colored
+     *  like iOS (green > 30, orange > 10, red below). */
     fun quotaBar(remainingPercent: Int): View = object : View(activity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: Canvas) {
@@ -176,13 +209,156 @@ class Ui(val activity: Activity) {
             canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
             val pct = remainingPercent.coerceIn(0, 100)
             if (pct == 0) return
-            paint.color = when {
-                pct > 40 -> Color.parseColor("#22C55E")
-                pct > 15 -> Color.parseColor("#F59E0B")
-                else -> Color.parseColor("#EF4444")
-            }
+            paint.color = quotaColor(pct)
             val w = maxOf(height.toFloat(), width * pct / 100f)
             canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
         }
     }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(8)) }
+
+    /**
+     * The iOS hero gradient (indigo -> blue, diagonal) with the two
+     * translucent white circles iOS overlays at the top-right and
+     * bottom-right corners. A custom Drawable, not a plain
+     * GradientDrawable, because programmatic Views has no built-in way
+     * to layer circles over a gradient.
+     */
+    fun heroDrawable(): Drawable = object : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            paint.shader = LinearGradient(
+                b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
+                heroStart, heroEnd, Shader.TileMode.CLAMP
+            )
+            val r = dp(20).toFloat()
+            canvas.drawRoundRect(
+                RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat()), r, r, paint
+            )
+            paint.shader = null
+            // iOS: 170dp circle, white 12%, centred just off the top-right corner.
+            paint.color = Color.argb(31, 255, 255, 255)
+            canvas.drawCircle(b.right - dp(30).toFloat(), b.top + dp(10).toFloat(), dp(85).toFloat(), paint)
+            // iOS: 110dp circle, white 8%, centred on the bottom-right edge.
+            paint.color = Color.argb(20, 255, 255, 255)
+            canvas.drawCircle(b.right - dp(25).toFloat(), b.bottom.toFloat(), dp(55).toFloat(), paint)
+        }
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(colorFilter: ColorFilter?) {}
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /** White label for use on the hero gradient (alpha 217 = iOS white 85%). */
+    fun whiteLabel(s: String, size: Float = 15f, alpha: Int = 255, bold: Boolean = false): TextView =
+        TextView(activity).apply {
+            text = s; textSize = size
+            setTextColor(Color.argb(alpha, 255, 255, 255))
+            if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setLineSpacing(0f, 1.15f)
+        }
+
+    /** White capsule button with indigo text — the "Open" pill on the iOS summary card. */
+    fun whitePillButton(s: String, onClick: () -> Unit): TextView = TextView(activity).apply {
+        text = s; textSize = 15f; gravity = Gravity.CENTER
+        setTextColor(indigo)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(Color.WHITE)
+            cornerRadius = dp(20).toFloat()
+        }
+        setPadding(dp(14), dp(7), dp(14), dp(7))
+        isClickable = true; setOnClickListener { onClick() }
+    }
+
+    /** Translucent-white capsule with white text — the "↻ Quota" pill on the iOS summary card. */
+    fun ghostPillButton(s: String, onClick: () -> Unit): TextView = TextView(activity).apply {
+        text = s; textSize = 12f; gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(Color.argb(51, 255, 255, 255))
+            cornerRadius = dp(20).toFloat()
+        }
+        setPadding(dp(12), dp(7), dp(12), dp(7))
+        isClickable = true; setOnClickListener { onClick() }
+    }
+
+    /** Translucent-white circle icon, like the bolt badge on the iOS summary card. */
+    fun ghostCircle(glyph: String, sizeDp: Int = 36, glyphSize: Float = 16f): TextView = TextView(activity).apply {
+        text = glyph; gravity = Gravity.CENTER
+        setTextColor(Color.WHITE); textSize = glyphSize
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.argb(51, 255, 255, 255))
+        }
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    }
+
+    /** Square tile with the hero gradient — the Group Chats icon on iOS (52dp, 15dp radius). */
+    fun gradientTile(glyph: String, sizeDp: Int = 52, glyphSize: Float = 22f, radiusDp: Int = 15): TextView =
+        TextView(activity).apply {
+            text = glyph; gravity = Gravity.CENTER
+            setTextColor(Color.WHITE); textSize = glyphSize
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                colors = intArrayOf(heroStart, heroEnd)
+                orientation = GradientDrawable.Orientation.TL_BR
+                cornerRadius = dp(radiusDp).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
+
+    /** Square tile with one solid color, like the tinted icons on the iOS backup rows. */
+    fun colorTile(glyph: String, colorHex: String, sizeDp: Int = 36, glyphSize: Float = 18f, radiusDp: Int = 9): TextView =
+        TextView(activity).apply {
+            text = glyph; gravity = Gravity.CENTER
+            setTextColor(Color.WHITE); textSize = glyphSize
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(try { Color.parseColor(colorHex) } catch (e: Exception) { accent })
+                cornerRadius = dp(radiusDp).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
+
+    /** Small grey capsule with the count in it, like the "Accounts (N)" badge on iOS. */
+    fun countPill(s: String): TextView = TextView(activity).apply {
+        text = s; textSize = 12f; gravity = Gravity.CENTER
+        setTextColor(muted)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(line)
+            cornerRadius = dp(12).toFloat()
+        }
+        setPadding(dp(8), dp(3), dp(8), dp(3))
+    }
+
+    /** Borderless accent text button, like iOS "Manage". */
+    fun textButton(s: String, onClick: () -> Unit): TextView = TextView(activity).apply {
+        text = s; textSize = 15f
+        setTextColor(accent)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setPadding(dp(4), dp(4), dp(4), dp(4))
+        isClickable = true; setOnClickListener { onClick() }
+    }
+
+    fun hairline(color: Int): View = View(activity).apply {
+        setBackgroundColor(color)
+        layoutParams = LinearLayout.LayoutParams(match, dp(1))
+    }
+
+    /** The white 25% divider inside the hero card on iOS. */
+    fun dividerWhite(): View = hairline(Color.argb(64, 255, 255, 255))
+
+    /** Hero-gradient card (iOS summary card): 20dp padding, no stroke. */
+    fun heroCard(content: View): LinearLayout = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        background = heroDrawable()
+        setPadding(dp(20), dp(20), dp(20), dp(20))
+        elevation = dp(1).toFloat()
+        addView(content)
+    }
 }
