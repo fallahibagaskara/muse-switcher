@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/showcase-fork.png" alt="Muse Switcher on four platforms: desktop (macOS & Windows), native iOS app, and native Android app" width="100%" />
+  <img src="./docs/assets/showcase-fork.png?v=2" alt="Muse Switcher on four platforms: desktop (macOS & Windows), native iOS app, and native Android app" width="100%" />
 </p>
 
 **Muse Switcher** (`muse-switcher`) is an ultra-light (**~3.4 MB on macOS / ~4 MB Windows installer**, zero Electron / Chromium bloat) native multi-platform client for **Meta Muse ([muse.ai](https://muse.ai))** built around these workflows:
