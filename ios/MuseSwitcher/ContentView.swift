@@ -18,6 +18,7 @@ import WebKit
 /// syncing settles instead of looping.
 struct ContentView: View {
     @EnvironmentObject private var store: AccountStore
+    @ObservedObject private var webViewManager = WebViewManager.shared
     @State private var showAddAccount = false
     @State private var path: [UUID] = []
     @State private var currentWebView: WKWebView?
@@ -51,6 +52,30 @@ struct ContentView: View {
         .sheet(isPresented: $showAddAccount) {
             AddAccountView()
         }
+        // Login popup, at the root so it shows above whichever screen
+        // opened it (account, dashboard, group chat). It is driven by
+        // WebViewManager.popupWebView and nothing else: it appears when
+        // a login popup is created and disappears when the manager
+        // clears it, so it can never be a hidden window.
+        .fullScreenCover(isPresented: popupBinding) {
+            if let popup = webViewManager.popupWebView {
+                PopupWebView(popup: popup)
+            }
+        }
+    }
+
+    /// Binding for the login popup cover. Clearing it from the UI side
+    /// (there is no swipe-to-dismiss on a full-screen cover, so this is
+    /// only the programmatic path) closes the popup in the manager.
+    private var popupBinding: Binding<Bool> {
+        Binding(
+            get: { webViewManager.popupWebView != nil },
+            set: { showing in
+                if !showing, let popup = webViewManager.popupWebView {
+                    webViewManager.dismissPopup(popup)
+                }
+            }
+        )
     }
 
     // MARK: - Destination
@@ -226,6 +251,37 @@ struct AccountScreenView: View {
             return AppTheme.quotaColor(remainingPercent: remaining)
         }
         return .secondary
+    }
+}
+
+// MARK: - Login popup
+
+/// The in-app login popup (Meta / Google / Apple sign-in): the auth page
+/// in the account's own cookie store, full screen. The title shows the
+/// page's host so the user can see they are on the real
+/// accounts.google.com / Meta page, and Close is always visible — the
+/// popup is only ever on screen while WebViewManager.popupWebView is
+/// non-nil, and every close path (Close button, window.close from the
+/// page, the muse.ai redirect after a finished login) clears that same
+/// state.
+struct PopupWebView: View {
+    let popup: WKWebView
+
+    @ObservedObject private var webViewManager = WebViewManager.shared
+
+    var body: some View {
+        NavigationStack {
+            MuseWebView(webView: popup)
+                .navigationTitle(webViewManager.popupHost ?? "Sign in")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") {
+                            WebViewManager.shared.dismissPopup(popup)
+                        }
+                    }
+                }
+        }
     }
 }
 

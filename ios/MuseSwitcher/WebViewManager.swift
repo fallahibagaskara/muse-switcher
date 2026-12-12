@@ -32,6 +32,15 @@ final class WebViewManager: ObservableObject {
     /// never be saved over a good mirror.
     private var readyAccountIDs: Set<UUID> = []
     private var saveTasks: [UUID: Task<Void, Never>] = [:]
+    /// The login popup currently on screen, if any, and the account web
+    /// view that opened it (always the account's own web view, never
+    /// another popup — presentPopup resolves the chain). Published so
+    /// ContentView can overlay it full screen. A popup exists only while
+    /// it is visible: closing it clears this same state, so a login can
+    /// never disappear into a hidden window.
+    @Published private(set) var popupWebView: WKWebView?
+    @Published private(set) var popupHost: String?
+    private var popupOpener: WKWebView?
     private let navigationHandler = WebViewNavigationHandler()
     private weak var accountStore: AccountStore?
 
@@ -108,6 +117,13 @@ final class WebViewManager: ObservableObject {
         // no-op from here on.
         let webView = webViews.removeValue(forKey: accountID)
         readyAccountIDs.remove(accountID)
+        // A login popup opened by this account dies with it: its store
+        // is the account's store, and a popup without an account behind
+        // it would be a window onto a login that no longer belongs to
+        // anyone.
+        if let webView, popupOpener === webView, let popup = popupWebView {
+            dismissPopup(popup)
+        }
         guard let webView = webView else { return }
         webView.stopLoading()
         // Unload the page, not just stop it. Something else may still
@@ -273,12 +289,64 @@ final class WebViewManager: ObservableObject {
         }
     }
 
+    // MARK: - Login popup
+
+    /// Shows a login popup (Meta / Google / Apple sign-in) opened by an
+    /// account's web view. The popup itself was already built from the
+    /// opener's data store by WebViewNavigationHandler; this only puts it
+    /// on screen. One popup at a time: a login flow never needs two, and
+    /// a stale one is closed rather than stacked invisibly behind the
+    /// new one. A popup whose opener is itself a popup (a second
+    /// window.open from inside the login page) is re-rooted to the
+    /// account's own web view, so closing it reloads the account, not
+    /// the other popup.
+    func presentPopup(_ popup: WKWebView, opener: WKWebView) {
+        let rootOpener = (popupWebView === opener ? popupOpener : nil) ?? opener
+        if let old = popupWebView, old !== popup {
+            dismissPopup(old)
+        }
+        popupOpener = rootOpener
+        popupHost = popup.url?.host
+        popupWebView = popup
+    }
+
+    /// Closes the login popup. With reloadOpener the account's own web
+    /// view reloads — used when the popup landed back on muse.ai, which
+    /// means the login finished in the shared store, so the account now
+    /// comes up logged in. The mirror is saved right away too, so the
+    /// fresh session is on disk even if the app is backgrounded before
+    /// the reload's debounced save runs.
+    func dismissPopup(_ popup: WKWebView, reloadOpener: Bool = false) {
+        guard popupWebView === popup else { return }
+        navigationHandler.forgetPopup(popup)
+        popup.stopLoading()
+        popupWebView = nil
+        popupHost = nil
+        let opener = popupOpener
+        popupOpener = nil
+        if reloadOpener, let opener, webViews.values.contains(where: { $0 === opener }) {
+            opener.reload()
+            if let accountID = webViews.first(where: { $0.value === opener })?.key,
+               let store = accountStore {
+                saveCookies(for: accountID, into: store)
+            }
+        }
+    }
+
     // MARK: - Navigation
 
     /// Called by WebViewNavigationHandler on every finished navigation.
     /// The account is found by web view identity, so there is no second
     /// registry to keep in sync and no reference cycle.
     func navigationDidFinish(_ webView: WKWebView) {
+        if webView === popupWebView {
+            // Login popup only: show its host in the popup title so the
+            // user can see they are on accounts.google.com / Meta, not a
+            // spoofed page. No quota read, no cookie save — the popup is
+            // not an account web view, and its store is the opener's.
+            popupHost = webView.url?.host
+            return
+        }
         guard let accountID = webViews.first(where: { $0.value === webView })?.key else { return }
         scheduleCookieSave(for: accountID)
         QuotaService.shared.refresh(accountID: accountID, webView: webView)
@@ -294,9 +362,46 @@ final class WebViewManager: ObservableObject {
     }
 }
 
-/// Sends links outside muse.ai to Safari instead of navigating inside the app,
-/// and opens target=_blank links in the same web view (muse.ai) or Safari.
+/// Navigation policy for an account's web view (and its login popup).
+///
+/// Only the login flow leaves muse.ai, and only to the auth hosts the
+/// macOS desktop app allows (AppController.createWebViewWith): the login
+/// itself runs through Meta / Google / Apple, so those pages must load
+/// inside the app, in the account's own cookie store — thrown out to
+/// Safari, the login would complete in Safari's jar and the app would
+/// still be logged out. Any other link still goes to Safari, as before.
 final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
+    /// Popups currently alive, tracked by identity. WKUIDelegate calls
+    /// land on the main thread, so no actor hop is needed to consult
+    /// this; WebViewManager owns the matching presentation state.
+    private var popups = NSHashTable<WKWebView>.weakObjects()
+
+    /// Hosts that may navigate inside the app, copied verbatim from the
+    /// desktop allowlist — exact-or-subdomain for muse.ai / meta.com /
+    /// facebook.com, `contains` for google.com / apple.com. Not widened:
+    /// anything else still goes to Safari.
+    static func isAllowedInAppHost(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        return host == "muse.ai" || host.hasSuffix(".muse.ai")
+            || host == "meta.com" || host.hasSuffix(".meta.com")
+            || host == "facebook.com" || host.hasSuffix(".facebook.com")
+            || host.contains("google.com") || host.contains("apple.com")
+    }
+
+    /// Whether this web view is a login popup (as opposed to an
+    /// account's own web view). Called from decidePolicyFor, which must
+    /// answer synchronously, so this is a plain identity check here —
+    /// the manager holds the same popup behind @MainActor.
+    func isPopup(_ webView: WKWebView) -> Bool {
+        popups.contains(webView)
+    }
+
+    /// Forgets a popup that the manager has closed, so a web view created
+    /// later at the same address is never mistaken for one.
+    func forgetPopup(_ webView: WKWebView) {
+        popups.remove(webView)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
             WebViewManager.shared.navigationDidFinish(webView)
@@ -308,11 +413,32 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             decisionHandler(.allow)
             return
         }
-        if url.scheme == "about" || url.host == "muse.ai" || url.host?.hasSuffix(".muse.ai") == true {
+        if url.scheme == "about" || Self.isAllowedInAppHost(url.host) {
+            if isPopup(webView),
+               url.host == "muse.ai" || url.host?.hasSuffix(".muse.ai") == true {
+                // The popup landed back on muse.ai: the login finished in
+                // the shared store. Close the popup and reload the
+                // account's own web view so it comes up logged in, instead
+                // of leaving the user staring at muse.ai inside a popup
+                // while the account behind it still looks logged out.
+                Task { @MainActor in
+                    WebViewManager.shared.dismissPopup(webView, reloadOpener: true)
+                }
+                decisionHandler(.cancel)
+                return
+            }
             decisionHandler(.allow)
             return
         }
         if url.scheme == "http" || url.scheme == "https" {
+            if isPopup(webView) {
+                // The popup wandered off to a non-auth site: close it
+                // rather than stranding a blank window, then open the
+                // link outside like any other external link.
+                Task { @MainActor in
+                    WebViewManager.shared.dismissPopup(webView)
+                }
+            }
             UIApplication.shared.open(url)
             decisionHandler(.cancel)
             return
@@ -321,12 +447,71 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard let url = navigationAction.request.url else { return nil }
+        guard let url = navigationAction.request.url else {
+            // window.open() with no URL yet: the real destination arrives
+            // next — the login flow opens a blank window and then
+            // navigates it to the auth host. Desktop allows these too;
+            // without a popup the login has nowhere to go.
+            return makePopup(from: webView, configuration: configuration)
+        }
+        if url.absoluteString == "about:blank" {
+            return makePopup(from: webView, configuration: configuration)
+        }
         if url.host == "muse.ai" || url.host?.hasSuffix(".muse.ai") == true {
+            // A muse.ai link that asked for a new window still opens in
+            // the account's own web view, as before — no separate window
+            // is needed for the app itself.
             webView.load(URLRequest(url: url))
-        } else if url.scheme == "http" || url.scheme == "https" {
+            return nil
+        }
+        if Self.isAllowedInAppHost(url.host) {
+            return makePopup(from: webView, configuration: configuration)
+        }
+        if url.scheme == "http" || url.scheme == "https" {
             UIApplication.shared.open(url)
         }
         return nil
+    }
+
+    /// Builds the in-app popup for an allowed auth host.
+    ///
+    /// The data store is the whole point, and it is pinned explicitly:
+    /// WebKit hands us a configuration cloned from the opener, but that
+    /// is an implementation detail this code does not rely on — the
+    /// opener's store is assigned outright, so the popup can never fall
+    /// back to the shared default store and log the user into the wrong
+    /// jar. The opener is always an account web view built by
+    /// WebViewManager.webView(for:) with
+    /// WKWebsiteDataStore(forIdentifier: account.id), or a popup built
+    /// the same way, so the chain is rooted in the account's own
+    /// persistent store; no WKWebViewConfiguration() of ours is ever
+    /// created on this path (the file's only other one is webView(for:)).
+    /// The popup inherits the opener's desktop user agent and delegates,
+    /// and WebViewManager presents it full screen from ContentView — it
+    /// exists only while it is visible.
+    private func makePopup(from opener: WKWebView, configuration: WKWebViewConfiguration) -> WKWebView {
+        configuration.websiteDataStore = opener.configuration.websiteDataStore
+        configuration.defaultWebpagePreferences.preferredContentMode = .desktop
+        let popup = WKWebView(frame: .zero, configuration: configuration)
+        popup.customUserAgent = opener.customUserAgent
+        popup.navigationDelegate = self
+        popup.uiDelegate = self
+        popups.add(popup)
+        Task { @MainActor in
+            WebViewManager.shared.presentPopup(popup, opener: opener)
+        }
+        return popup
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        // window.close() from inside the popup (the auth page closing
+        // itself, or the opener closing it): drop it. No reload — a
+        // finished login already closed it via the muse.ai redirect, and
+        // a login the user abandoned needs no reload.
+        guard popups.contains(webView) else { return }
+        popups.remove(webView)
+        Task { @MainActor in
+            WebViewManager.shared.dismissPopup(webView)
+        }
     }
 }
