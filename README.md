@@ -1,6 +1,6 @@
 # Muse Switcher — Native macOS, Windows, iOS & Android Multi-Account Client for Meta Muse (`muse.ai`)
 
-> **Fork notice:** This is a fork of [lucaisgrowing/muse-switcher](https://github.com/lucaisgrowing/muse-switcher), MIT licensed. It is an **English-first, macOS-focused** fork: the UI strings are translated from Chinese to English, a dashboard home view and plain export-all-cookies / import-backup are added, and macOS builds run via GitHub Actions. The original repository and its authors are credited in full; see [`LICENSE`](./LICENSE). The upstream project remains the source of the Windows client, Phone Link / Muse Relay, and most features documented below.
+> **Fork notice:** This is a fork of [lucaisgrowing/muse-switcher](https://github.com/lucaisgrowing/muse-switcher), MIT licensed, and the original repository and its authors are credited in full; see [`LICENSE`](./LICENSE). Upstream built the desktop clients (macOS + Windows), quota tracking, desktop group chats, Phone Link / Muse Relay, `SKILL.md` tools, plugins, WebDAV/encrypted sync, per-account proxies, and auto-update. This fork is **English-first** and adds a dashboard home, plain cookie backup, native iOS and Android apps, and one shared version/release across all four platforms — details in [What's added in this fork](#whats-added-in-this-fork) below.
 
 <p align="left">
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
@@ -10,16 +10,13 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/showcase-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/showcase-en.png" />
-    <img src="./docs/assets/showcase-en.png" alt="Muse Switcher — macOS & Windows multi-account desktop client paired with iPhone Muse Relay" width="100%" />
-  </picture>
+  <img src="./docs/assets/showcase-fork.png" alt="Muse Switcher on four platforms: desktop (macOS & Windows), native iOS app, and native Android app" width="100%" />
 </p>
 
-**Muse Switcher** (`muse-switcher`) is an ultra-light (**~3.4 MB on macOS / ~4 MB Windows installer**, zero Electron / Chromium bloat) native desktop client for **Meta Muse ([muse.ai](https://muse.ai))** built around two flagship workflows:
+**Muse Switcher** (`muse-switcher`) is an ultra-light (**~3.4 MB on macOS / ~4 MB Windows installer**, zero Electron / Chromium bloat) native multi-platform client for **Meta Muse ([muse.ai](https://muse.ai))** built around these workflows:
 1. **Native Desktop Multi-Account Workstation**: OS-level isolated containers on **macOS 14+ (Swift 6 + AppKit + WebKit)** and **Windows 10/11 (Rust + Tauri v2 + Edge WebView2)** with per-account proxies, live quota tracking, one-click cross-account handoff, multi-account group chats, `SKILL.md` workflows, and cross-platform encrypted `.musebackup` / WebDAV sync.
-2. **Mobile Companion (`Muse Relay`)**: Pair your iPhone or Android in 3 seconds via offline QR code to carry every desktop Muse account in your pocket — sync real `muse.ai` chat history, switch accounts one-handed via an iOS-style bottom sheet, connect directly over LAN/Tailscale or remotely over 4G/5G using your own free **AES-256-GCM end-to-end encrypted** Cloudflare Worker relay, complete with a built-in 3-step self-check and deployment troubleshooter.
+2. **Native iOS & Android Apps**: The real desktop `muse.ai` UI in a native shell on iPhone and Android, one isolated login per account, quota dashboard, and group chats — see [iOS App](#ios-app-ios) and [Android App](#android-app-android) below.
+3. **Mobile Companion (`Muse Relay`)**: Pair your iPhone or Android in 3 seconds via offline QR code to carry every desktop Muse account in your pocket — sync real `muse.ai` chat history, switch accounts one-handed via an iOS-style bottom sheet, connect directly over LAN/Tailscale or remotely over 4G/5G using your own free **AES-256-GCM end-to-end encrypted** Cloudflare Worker relay, complete with a built-in 3-step self-check and deployment troubleshooter.
 
 
 ## iOS App (`ios/`)
@@ -62,6 +59,45 @@ warning, updates, and emulator testing:
 build it yourself, open `android/` in Android Studio or run Gradle with
 JDK 17; details in **[android/README.md](android/README.md)**. Version
 numbers are shared across platforms; Android joins at v1.7.5.
+
+
+## What's added in this fork
+
+Everything in this section is new in this fork; the desktop capabilities
+documented further down (quota tracking, desktop group chats, Phone Link /
+Muse Relay, skills, plugins, WebDAV sync, proxies, auto-update) come from
+[upstream](https://github.com/lucaisgrowing/muse-switcher) and are credited
+to its authors.
+
+- **English-first UI** — the upstream Chinese interface translated to
+  English throughout (Chinese text is kept only where it matches Muse's own
+  page text for detection).
+- **Dashboard home (desktop)** — an account overview as the default view,
+  with quota at a glance.
+- **Plain cookie backup** — export all accounts' cookies to one readable
+  JSON file and import it back, with duplicate accounts skipped on import.
+  The same backup format works on every platform in this fork, so accounts
+  move freely between Mac, Windows, iPhone, and Android.
+- **Native iOS app (`ios/`)** — SwiftUI + WKWebView with the real desktop
+  `muse.ai` UI (Spaces, Library, checking Muse's work), one persistent
+  isolated login per account, free-plan + additional-token quota, cookie
+  import with a built-in tutorial, multi-select delete, and group chats at
+  desktop parity (`@all` / `@member` mentions, Parallel/Review/A2A, roles,
+  shared context, `@Muse` auto-select). Every release ships an unsigned
+  `.ipa` plus a no-Mac install guide.
+- **Native Android app (`android/`)** — Kotlin with one isolated WebView
+  profile per account, the same desktop UI, quota dashboard, cookie import
+  with tutorial, and group chats. Every release ships one universal `.apk`
+  (Android 8.0+) signed with a permanent key, so updates install in place.
+- **In-app sign-in on iOS & Android** — Google/Meta login popups stay inside
+  the app and land in the right account's session instead of jumping to the
+  system browser.
+- **One repo, one version, one release** — macOS, Windows, iOS, and Android
+  live in this monorepo and ship together from a single GitHub Release
+  (shared versions since v1.7.4; Android joined in v1.7.5). The desktop
+  auto-updater points at this fork's releases.
+- **Release safety** — CI builds for every platform, and a release check
+  that refuses to ship stale or wrong-version assets.
 
 ---
 
@@ -110,11 +146,12 @@ Stop logging in and out on mobile Safari. Control every isolated Muse account ru
 
 ---
 
-## Download or Build (macOS 14+ & Windows 10/11)
+## Download or Build (macOS, Windows, iOS & Android)
 
 Download the latest installers from **[GitHub Releases](https://github.com/fallahibagaskara/muse-switcher/releases/latest)**:
 - **macOS (Apple Silicon)**: `Muse-Switcher-*-macOS-arm64.dmg`
 - **Windows (x64)**: `Muse-Switcher-*-Windows-x64-setup.exe` (uses built-in Edge WebView2)
+- **iOS (unsigned .ipa)**: `MuseSwitcher-*-unsigned.ipa` — sign it with your own free Apple ID, no Mac needed; see [ios/docs/INSTALL-WITHOUT-MAC.md](ios/docs/INSTALL-WITHOUT-MAC.md)
 - **Android (8.0+, universal)**: `MuseSwitcher-*.apk` — see [android/docs/INSTALL-ANDROID.md](android/docs/INSTALL-ANDROID.md)
 
 > **Windows first-launch tip**: Because this open-source build is not yet signed with a commercial EV certificate, Windows SmartScreen may appear on first run — click **"More info" → "Run anyway"** to proceed.
