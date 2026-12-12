@@ -26,3 +26,8 @@ DerivedData/
 # Android signing keys (android/) — never commit a keystore
 *.jks
 *.keystore
+
+# Android build artifacts
+*.apk
+android-test-apk/
+CARA-PAKAI*.txt
