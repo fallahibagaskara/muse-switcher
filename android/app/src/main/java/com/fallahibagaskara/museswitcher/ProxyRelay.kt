@@ -10,6 +10,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -113,12 +114,12 @@ class LocalLoopbackProxyRelay(private val upstream: RelayUpstream) {
                 }
             } else {
                 // Plain HTTP request
-                val targetUri = runCatching { URI(target) }.getOrNull()
+                val targetUri: URI? = runCatching { URI(target) }.getOrNull()
                 val hostHeaderVal = lines.firstOrNull { it.startsWith("Host:", ignoreCase = true) }
                     ?.substringAfter(":")?.trim().orEmpty()
                 val parsedHostHeader = if (hostHeaderVal.isNotEmpty()) parseHostPort(hostHeaderVal, 80) else null
                 val destHost = targetUri?.host?.trim('[', ']') ?: parsedHostHeader?.first ?: return
-                val destPort = targetUri?.port?.takeIf { it > 0 } ?: parsedHostHeader?.second ?: 80
+                val destPort: Int = targetUri?.port?.takeIf { it > 0 } ?: parsedHostHeader?.second ?: 80
                 if (upstream.scheme == "socks5") {
                     val upSock = try {
                         openSocks5Tunnel(destHost, destPort)
