@@ -1578,6 +1578,16 @@ enum MuseScripts {
           clickedAt.set(btn, now);
           clickTimes.push(now);
           const viaReview = !!(reviewOpenedAt && now - reviewOpenedAt < 120000);
+          try {
+            const r = btn.getBoundingClientRect();
+            const cx = r && r.width > 0 ? Math.round(r.left + r.width / 2) : 1;
+            const cy = r && r.height > 0 ? Math.round(r.top + r.height / 2) : 1;
+            const base = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+            if (typeof PointerEvent === 'function') btn.dispatchEvent(new PointerEvent('pointerdown', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }));
+            btn.dispatchEvent(new MouseEvent('mousedown', base));
+            if (typeof PointerEvent === 'function') btn.dispatchEvent(new PointerEvent('pointerup', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+            btn.dispatchEvent(new MouseEvent('mouseup', base));
+          } catch (_) {}
           btn.click();
           const logEntry = { at: now, label: getLbl(btn) + (viaReview ? ' (via Review)' : ''), mode };
           if (viaReview) logEntry.via = 'review';
@@ -1589,6 +1599,17 @@ enum MuseScripts {
           return true;
         };
         setInterval(() => { try { if (autoApproveMode() !== 'off') window.__museScanAutoApprove(); } catch (_) {} }, 1400);
+        // Upstream v1.9.3 engine: fast MutationObserver scan (debounced);
+        // all fork vetting/cooldown/rate-cap rules above still decide.
+        if (typeof MutationObserver === 'function' && !window.__museAutoApproveObserver) {
+          let scanTimer = 0;
+          window.__museAutoApproveObserver = new MutationObserver(() => {
+            if (autoApproveMode() === 'off' || scanTimer) return;
+            scanTimer = setTimeout(() => { scanTimer = 0; try { window.__museScanAutoApprove(); } catch (_) {} }, 250);
+          });
+          try { window.__museAutoApproveObserver.observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
+        }
+
 
         // Quick /slash Skill palette inside Muse composer
         const ensurePalette = () => {
@@ -1918,9 +1939,10 @@ enum MuseScripts {
       if (!detail) { try { const c = localStorage.getItem('__muse_cached_quota_detail_v2__'); if (c) detail = JSON.parse(c); } catch (_) {} }
       const quotaText = detail ? (detail.planValue || detail.planLabel) : ((window.__museQuota && window.__museQuota.text) || '');
       const quotaPct = detail && typeof detail.planUsedPercent === 'number' ? Math.max(0, Math.min(100, 100 - detail.planUsedPercent)) : (window.__museQuota ? window.__museQuota.pct : null);
-      return mk({ auth: true, email: foundEmail, displayName: window.__museApiName || '', avatar, botStatus, quotaText, quotaPct, quotaDetail: detail });
+      const autoApproveCount = Math.max(0, Math.floor(Number(window.__museAutoApproveCount) || 0));
+      return mk({ auth: true, email: foundEmail, displayName: window.__museApiName || '', avatar, botStatus, autoApproveCount, quotaText, quotaPct, quotaDetail: detail });
     } catch (_) {
-      return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', email: '', emailAuthoritative: false, typed: '', displayName: '', avatar: '', botStatus: 'idle', quotaText: '', quotaPct: null, quotaDetail: null });
+      return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', email: '', emailAuthoritative: false, typed: '', displayName: '', avatar: '', botStatus: 'idle', autoApproveCount: 0, quotaText: '', quotaPct: null, quotaDetail: null });
     }
   })();
   """#
@@ -1929,21 +1951,28 @@ enum MuseScripts {
   static let lightBotStatusProbeJs: String = #"""
   (() => {
     try {
+      const cnt = Math.max(0, Math.floor(Number(window.__museAutoApproveCount) || 0));
+      let status = 'idle';
       if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
           || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
-        return 'needs_auth';
+        status = 'needs_auth';
+      } else {
+        const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
+          .some((el) => { try { const st = getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; } catch (_) { return false; } });
+        if (stopBtn) {
+          status = 'working';
+        } else {
+          const hatchBusy = Array.from(document.querySelectorAll('[data-hatch-status], [data-agent-status], [class*="thinking" i], [class*="working" i]'))
+            .some((el) => {
+              const st = ((el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status') || el.textContent || '') + '').toLowerCase();
+              return /work|think|search|run|generat|stream|busy|思考|工作中|搜索中|生成中|处理中/.test(st);
+            });
+          if (hatchBusy) status = 'working';
+        }
       }
-      const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
-        .some((el) => { try { const st = getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; } catch (_) { return false; } });
-      if (stopBtn) return 'working';
-      const hatchBusy = Array.from(document.querySelectorAll('[data-hatch-status], [data-agent-status], [class*="thinking" i], [class*="working" i]'))
-        .some((el) => {
-          const st = ((el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status') || el.textContent || '') + '').toLowerCase();
-          return /work|think|search|run|generat|stream|busy|思考|工作中|搜索中|生成中|处理中/.test(st);
-        });
-      return hatchBusy ? 'working' : 'idle';
+      return JSON.stringify({ status, autoApproveCount: cnt });
     } catch (_) {
-      return 'idle';
+      return JSON.stringify({ status: 'idle', autoApproveCount: 0 });
     }
   })();
   """#
@@ -3524,7 +3553,7 @@ enum MuseScripts {
           if (isTransientStatusText(s)) { if (!isIdleOnlyStatus(s) && !extraIdleRe.test(s)) statusBusy = true; return ''; }
           const leadStatusRe = /^(?:(?:Muse)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
           s = s.replace(leadStatusRe, '').trim();
-          const tailRe = /(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|检查下载|停止|发送|Sending|已阅读|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|\d{1,2}:\d{2})$/i;
+          const tailRe = /(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已連結|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|已连接|已連結|连接中|正在连接|正在预热|预热中|空闲中|閒置|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|检查下载|檢查下載|检查版本历史|檢查版本歷史|停止|发送|Sending|已阅读|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|\d{1,2}:\d{2})$/i;
           for (let k = 0; k < 10; k++) {
             let next = s.replace(tailRe, '').trim();
             if (memberAlias) {
@@ -3741,6 +3770,14 @@ enum MuseScripts {
           }
         }
 
+        const isShortUiRoleButton = (el) => {
+          const rb = el && el.closest ? el.closest('[role="button"]') : null;
+          if (!rb) return false;
+          if (rb.querySelector && rb.querySelector('p, pre, table, li, blockquote')) return false;
+          const txt = (rb.textContent || '').trim();
+          return txt.length <= 80;
+        };
+
         const extractAfterUserTurn = (rootNode, turnBox) => {
           if (!rootNode || !turnBox) return { text: '', hasFreshDom: false };
           const skipSel = 'nav, aside, header, footer, form, button, script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"]';
@@ -3754,7 +3791,7 @@ enum MuseScripts {
               const v = n.nodeValue;
               if (!v || !v.trim()) continue;
               const p = n.parentElement;
-              if (!p || (composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel))) continue;
+              if (!p || (composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel)) || isShortUiRoleButton(p)) continue;
               if (turnBox === p || turnBox.contains(p) || (turnBox.compareDocumentPosition(p) & 4) === 0) continue;
               if (isBaselineNode(p) && job.lastBaselineEl && job.lastBaselineEl.isConnected && (job.lastBaselineEl.compareDocumentPosition(p) & 4) === 0) continue;
               if (isOutOfColBounds(p) || !isVis(p, 1, 1)) continue;
@@ -4419,6 +4456,20 @@ enum MuseScripts {
         (typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval()) ||
         (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())
       );
+      let approvalDetail = '';
+      if (hasPendingApproval) {
+        try {
+          const authBtn = (typeof window.__museFindAuthPrompt === 'function') ? window.__museFindAuthPrompt() : null;
+          let box = authBtn ? (authBtn.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]') || authBtn.parentElement?.parentElement || authBtn.parentElement) : null;
+          if (!box) {
+            box = document.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [data-testid*="approval" i], [data-testid*="permission" i]');
+          }
+          if (box) {
+            const raw = (box.innerText || box.textContent || '').replace(/\s+/g, ' ').trim();
+            approvalDetail = raw.slice(0, 220);
+          }
+        } catch (_) {}
+      }
 
       const isOutOfColX = (r) => {
         if (!colRect || colRect.width < 120) return false;
@@ -4477,21 +4528,131 @@ enum MuseScripts {
         return lines.join('\n').trim();
       };
 
+      const mediaCache = (window.__museRelayMediaCache = window.__museRelayMediaCache || {});
+      const cachePut = (k, v) => {
+        const keys = Object.keys(mediaCache);
+        if (keys.length >= 40) {
+          for (let i = 0; i < keys.length - 39; i++) delete mediaCache[keys[i]];
+        }
+        mediaCache[k] = v;
+      };
+      let mediaInlineBudget = 360000;
+      const snapshotElementToDataUrl = (el, maxSide = 560) => {
+        try {
+          const isVid = el.tagName === 'VIDEO';
+          const sw = isVid ? el.videoWidth : el.naturalWidth;
+          const sh = isVid ? el.videoHeight : el.naturalHeight;
+          if (!sw || !sh) return '';
+          const scale = Math.min(1, maxSide / Math.max(sw, sh));
+          const cw = Math.max(1, Math.round(sw * scale));
+          const ch = Math.max(1, Math.round(sh * scale));
+          const c = document.createElement('canvas');
+          c.width = cw; c.height = ch;
+          const ctx = c.getContext('2d');
+          if (!ctx) return '';
+          ctx.drawImage(el, 0, 0, cw, ch);
+          const d = c.toDataURL('image/jpeg', 0.76);
+          if (d && d.startsWith('data:image/') && d.length < 130000) return d;
+        } catch (_) {}
+        return '';
+      };
+
       const extractImages = (rootNode) => {
         const imgs = [];
         if (!rootNode || !rootNode.querySelectorAll) return imgs;
-        for (const img of rootNode.querySelectorAll('img')) {
+        const nodes = rootNode.tagName === 'IMG' ? [rootNode] : Array.from(rootNode.querySelectorAll('img'));
+        for (const img of nodes) {
           const src = img.currentSrc || img.src || '';
-          if (!src || (!src.startsWith('http') && !src.startsWith('data:image/'))) continue;
+          if (!src || (!src.startsWith('http') && !src.startsWith('data:image/') && !src.startsWith('blob:'))) continue;
           const r = img.getBoundingClientRect();
           const nw = img.naturalWidth || r.width || 0;
           const nh = img.naturalHeight || r.height || 0;
           // Exclude small circular avatars (<= 56px square)
           if (Math.max(r.width, nw) < 72 || Math.max(r.height, nh) < 56) continue;
-          if (!imgs.includes(src)) imgs.push(src);
+          let finalSrc = '';
+          if (src.startsWith('data:image/')) {
+            if (src.length < 140000 && mediaInlineBudget >= src.length) {
+              mediaInlineBudget -= src.length;
+              finalSrc = src;
+            }
+          } else if (mediaCache[src]) {
+            const cached = mediaCache[src];
+            if (mediaInlineBudget >= cached.length) {
+              mediaInlineBudget -= cached.length;
+              finalSrc = cached;
+            }
+          } else if (img.complete && img.naturalWidth > 0 && mediaInlineBudget > 0) {
+            const snap = snapshotElementToDataUrl(img, 560);
+            if (snap && mediaInlineBudget >= snap.length) {
+              cachePut(src, snap);
+              mediaInlineBudget -= snap.length;
+              finalSrc = snap;
+            }
+          }
+          if (!finalSrc && src.startsWith('http')) finalSrc = src;
+          if (finalSrc && !imgs.includes(finalSrc)) imgs.push(finalSrc);
           if (imgs.length >= 4) break;
         }
         return imgs;
+      };
+
+      const extractVideos = (rootNode) => {
+        const vids = [];
+        if (!rootNode || !rootNode.querySelectorAll) return vids;
+        const nodes = rootNode.tagName === 'VIDEO' ? [rootNode] : Array.from(rootNode.querySelectorAll('video'));
+        for (const v of nodes) {
+          const r = v.getBoundingClientRect();
+          if (Math.max(r.width, v.videoWidth || 0) < 64 || Math.max(r.height, v.videoHeight || 0) < 48) continue;
+          const sourceEl = v.querySelector('source[src]');
+          const rawSrc = v.currentSrc || v.src || (sourceEl && sourceEl.src) || '';
+          const isBlob = rawSrc.startsWith('blob:');
+          const safeUrl = rawSrc.startsWith('https://') || rawSrc.startsWith('http://') ? rawSrc : '';
+          let poster = '';
+          const cacheKey = 'vid:' + (rawSrc || v.poster || `${Math.round(r.width)}x${Math.round(r.height)}`);
+          if (mediaCache[cacheKey]) {
+            const cached = mediaCache[cacheKey];
+            if (mediaInlineBudget >= cached.length) {
+              mediaInlineBudget -= cached.length;
+              poster = cached;
+            }
+          } else if (v.readyState >= 2 && v.videoWidth > 0 && mediaInlineBudget > 0) {
+            const snap = snapshotElementToDataUrl(v, 520);
+            if (snap && mediaInlineBudget >= snap.length) {
+              cachePut(cacheKey, snap);
+              mediaInlineBudget -= snap.length;
+              poster = snap;
+            }
+          }
+          if (!poster && v.poster && (v.poster.startsWith('https://') || v.poster.startsWith('http://'))) poster = v.poster;
+          if (!safeUrl && !poster && !isBlob) continue;
+          vids.push({ poster, url: safeUrl, isBlob });
+          if (vids.length >= 2) break;
+        }
+        return vids;
+      };
+
+      const extractLinks = (rootNode) => {
+        const links = [];
+        const seen = new Set();
+        if (!rootNode || !rootNode.querySelectorAll) return links;
+        for (const a of rootNode.querySelectorAll('a[href]')) {
+          if (a.closest && a.closest('nav, aside, header, footer')) continue;
+          let href = a.getAttribute('href') || '';
+          if (!href || href.startsWith('#') || href.startsWith('javascript:')) continue;
+          try {
+            const u = new URL(href, location.href);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+            const host = u.hostname.toLowerCase();
+            if ((host === 'muse.ai' || host.endsWith('.muse.ai')) && /^\/(?:$|c\/|chat\/|thread\/|s\/|settings|spaces|login)/.test(u.pathname)) continue;
+            href = u.href;
+          } catch (_) { continue; }
+          if (seen.has(href)) continue;
+          seen.add(href);
+          const label = ((a.innerText || a.getAttribute('aria-label') || a.getAttribute('title') || '').replace(/\s+/g, ' ').trim() || href).slice(0, 80);
+          links.push({ label, url: href });
+          if (links.length >= 6) break;
+        }
+        return links;
       };
 
       const parseRgb = (bg) => {
@@ -4629,8 +4790,10 @@ enum MuseScripts {
         if (r.top >= compTop) continue;
         const txt = extractCleanText(n);
         const imgs = extractImages(n);
-        if (!txt && imgs.length === 0) continue;
-        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs });
+        const vids = extractVideos(n);
+        const links = extractLinks(n);
+        if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0) continue;
+        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs, videos: vids, links });
       }
 
       // Tier 2: Meta Messenger / Muse row-based DOM ([role="row"], [role="listitem"], [role="gridcell"])
@@ -4662,9 +4825,11 @@ enum MuseScripts {
           }
           const txt = extractCleanText(row);
           const imgs = extractImages(row);
-          if (!txt && imgs.length === 0) continue;
+          const vids = extractVideos(row);
+          const links = extractLinks(row);
+          if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0) continue;
           const pr = innerBubble.getBoundingClientRect();
-          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs });
+          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs, videos: vids, links });
         }
         if (rowItems.length > rawItems.length) {
           rawItems.length = 0;
@@ -4685,15 +4850,17 @@ enum MuseScripts {
             if ((isAccentUserStyle(st) && rad >= 4) || (hasDistinctBg(st) && rad >= 6)) {
               const txt = extractCleanText(el);
               const imgs = extractImages(el);
-              if (txt || imgs.length > 0) {
-                bubbles.push({ el, r, txt, imgs, isAccent: isAccentUserStyle(st) });
+              const vids = extractVideos(el);
+              const links = extractLinks(el);
+              if (txt || imgs.length > 0 || vids.length > 0 || links.length > 0) {
+                bubbles.push({ el, r, txt, imgs, vids, links, isAccent: isAccentUserStyle(st) });
               }
             }
           } catch (_) {}
         }
         const keptBubbles = bubbles.filter((b) => !bubbles.some((o) => o.el !== b.el && o.el.contains(b.el)));
         for (const b of keptBubbles) {
-          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: b.isAccent ? 'user' : detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs });
+          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: b.isAccent ? 'user' : detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs, videos: b.vids, links: b.links });
         }
 
         const textBlocks = [];
@@ -4704,12 +4871,27 @@ enum MuseScripts {
           if (r.top >= compTop) continue;
           const txt = extractCleanText(el);
           const imgs = extractImages(el);
-          if (!txt && imgs.length === 0) continue;
-          textBlocks.push({ el, r, txt, imgs });
+          const vids = extractVideos(el);
+          const links = extractLinks(el);
+          if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0) continue;
+          textBlocks.push({ el, r, txt, imgs, vids, links });
         }
         const keptBlocks = textBlocks.filter((b) => !textBlocks.some((o) => o.el !== b.el && o.el.contains(b.el)));
         for (const b of keptBlocks) {
-          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs });
+          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs, videos: b.vids, links: b.links });
+        }
+      }
+
+      // Capture any standalone generated images/videos in feedRoot not already inside a scraped item
+      for (const mEl of feedRoot.querySelectorAll('img, video')) {
+        if (isExcluded(mEl)) continue;
+        const r = mEl.getBoundingClientRect();
+        if (r.top >= compTop || r.width < 72 || r.height < 56) continue;
+        if (rawItems.some((it) => it.el && (it.el === mEl || it.el.contains(mEl)))) continue;
+        const imgs = mEl.tagName === 'IMG' ? extractImages(mEl) : [];
+        const vids = mEl.tagName === 'VIDEO' ? extractVideos(mEl) : [];
+        if (imgs.length > 0 || vids.length > 0) {
+          rawItems.push({ el: mEl, probe: mEl, rect: r, top: r.top, roleHint: 'assistant', content: '', images: imgs, videos: vids, links: [] });
         }
       }
 
@@ -4760,18 +4942,32 @@ enum MuseScripts {
       for (const item of rawItems) {
         const content = (item.content || '').trim();
         const images = Array.isArray(item.images) ? item.images : [];
-        if (!content && images.length === 0) continue;
+        const videos = Array.isArray(item.videos) ? item.videos : [];
+        const links = Array.isArray(item.links) ? item.links : [];
+        if (!content && images.length === 0 && videos.length === 0 && links.length === 0) continue;
         const prev = messages[messages.length - 1];
+        // Attach standalone media card directly onto the immediately preceding assistant bubble
+        if (!content && prev && prev.role === item.role && (images.length > 0 || videos.length > 0)) {
+          if (images.length > 0) {
+            prev.images = Array.from(new Set([...(prev.images || []), ...images])).slice(0, 4);
+          }
+          if (videos.length > 0) {
+            prev.videos = [...(prev.videos || []), ...videos].slice(0, 2);
+          }
+          continue;
+        }
         // Avoid exact duplicate of immediately previous item
-        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',')) {
+        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',') && (prev.videos || []).length === videos.length) {
           continue;
         }
         // Drop substring duplicate from nested extraction
-        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0) {
+        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0 && videos.length === 0 && links.length === 0) {
           continue;
         }
         const msg = { role: item.role, content };
         if (images.length > 0) msg.images = images;
+        if (videos.length > 0) msg.videos = videos;
+        if (links.length > 0) msg.links = links;
         messages.push(msg);
       }
 
@@ -4782,6 +4978,7 @@ enum MuseScripts {
         url: location.href,
         isGenerating,
         hasPendingApproval,
+        approvalDetail,
         hasComposer: Boolean(comp),
         bodyLen,
         messages: messages.slice(-80),
@@ -4792,31 +4989,99 @@ enum MuseScripts {
   })();
   """#
 
-  static let relayApprovePendingJs: String = #"""
+  static func buildRelayApprovePendingJs(decision: String = "allow") -> String {
+    let decJson = jsonString(decision.lowercased() == "deny" ? "deny" : "allow")
+    return #"""
   (() => {
     try {
-      if (typeof window.__museScanAutoApprove === 'function' && window.__museScanAutoApprove(true)) {
-        return JSON.stringify({ ok: true, approved: true });
+      const decision = __DECISION__;
+      const dispatchClick = (el) => {
+        const rect = el.getBoundingClientRect();
+        const opts = {
+          bubbles: true, cancelable: true, view: window, button: 0,
+          clientX: rect.width > 0 ? Math.round(rect.left + rect.width / 2) : 1,
+          clientY: rect.height > 0 ? Math.round(rect.top + rect.height / 2) : 1,
+        };
+        try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+        try { el.focus(); } catch (_) {}
+        try {
+          if (typeof PointerEvent === 'function') {
+            el.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }));
+          }
+        } catch (_) {}
+        try { el.dispatchEvent(new MouseEvent('mousedown', { ...opts, buttons: 1 })); } catch (_) {}
+        try {
+          if (typeof PointerEvent === 'function') {
+            el.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+          }
+        } catch (_) {}
+        try { el.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 })); } catch (_) {}
+        try {
+          if (typeof el.click === 'function') el.click();
+          else el.dispatchEvent(new MouseEvent('click', opts));
+        } catch (_) {}
+      };
+      const isHidden = (el) => {
+        if (!el || !el.isConnected) return true;
+        let cur = el;
+        for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+          try {
+            const st = getComputedStyle(cur);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return true;
+          } catch (_) {}
+          cur = cur.parentElement;
+        }
+        return false;
+      };
+      const getLbl = (b) => ((b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').replace(/\s+/g, ' ').trim());
+      const allowRe = /^(?:允许|允許|同意|确认|確認|批准|继续|繼續|仅本次允许|僅本次允許|始终允许|始終允許|运行|運行|执行|執行|Allow|Approve|Confirm|Continue|Accept|Allow once|Always allow|Run|Run command|Proceed)$/i;
+      const denyRe = /^(?:拒绝|拒絕|取消|不允许|不允許|不同意|Deny|Reject|Cancel|Decline|Don't allow)$/i;
+      const dangerRe = /(?:删除|刪除|清除|重置|覆盖|覆蓋|强制|強制|格式化|退出|注销|登出|delete|remove|drop|reset|overwrite|format|logout)/i;
+
+      const authBtn = typeof window.__museFindAuthPrompt === 'function' ? window.__museFindAuthPrompt() : null;
+      if (decision === 'allow' && authBtn && !authBtn.disabled && authBtn.getAttribute('aria-disabled') !== 'true') {
+        dispatchClick(authBtn);
+        return JSON.stringify({ ok: true, approved: true, decision: 'allow', label: getLbl(authBtn) });
       }
-      const denyRe = /(删除|清除|重置|覆盖|强制|格式化|退出|注销|delete|remove|drop|reset|overwrite|format|logout|deny|reject|cancel|拒绝|取消)/i;
-      const allowRe = /^(允许|同意|确认|批准|继续|仅本次允许|Allow|Approve|Confirm|Continue|Accept|Allow once)$/i;
-      for (const b of document.querySelectorAll('button, [role="button"]')) {
-        if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
-        const r = b.getBoundingClientRect();
-        if (r.width < 20 || r.height < 16) continue;
-        const txt = (b.innerText || b.getAttribute('aria-label') || '').trim();
-        if (!txt || denyRe.test(txt)) continue;
-        if (allowRe.test(txt)) {
-          b.click();
-          return JSON.stringify({ ok: true, approved: true, label: txt });
+
+      const targetRe = decision === 'deny' ? denyRe : allowRe;
+      const scopes = [];
+      if (authBtn) {
+        const authBox = authBtn.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]')
+          || authBtn.parentElement?.parentElement
+          || authBtn.parentElement;
+        if (authBox) scopes.push(authBox);
+      }
+      for (const s of document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]')) {
+        if (!scopes.includes(s)) scopes.push(s);
+      }
+      for (const scope of scopes) {
+        if (!scope || isHidden(scope)) continue;
+        const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !isHidden(b));
+        const hasAllow = btns.some((b) => allowRe.test(getLbl(b)) && !denyRe.test(getLbl(b)));
+        const hasDeny = btns.some((b) => denyRe.test(getLbl(b)));
+        if (!authBtn && !(hasAllow && hasDeny)) continue;
+        for (const b of btns) {
+          const r = b.getBoundingClientRect();
+          if (r.width < 18 || r.height < 14) continue;
+          const txt = getLbl(b);
+          if (!txt) continue;
+          if (decision === 'allow' && (denyRe.test(txt) || dangerRe.test(txt))) continue;
+          if (targetRe.test(txt)) {
+            dispatchClick(b);
+            return JSON.stringify({ ok: true, approved: decision === 'allow', denied: decision === 'deny', decision, label: txt });
+          }
         }
       }
-      return JSON.stringify({ ok: true, approved: false });
+      return JSON.stringify({ ok: true, approved: false, denied: false, decision });
     } catch (err) {
       return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
     }
   })();
-  """#
+  """#.replacingOccurrences(of: "__DECISION__", with: decJson)
+  }
+
+  static let relayApprovePendingJs: String = buildRelayApprovePendingJs(decision: "allow")
 
   static let relayOpenSideChatsJs: String = #"""
 (() => {

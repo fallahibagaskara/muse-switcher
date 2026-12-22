@@ -61,7 +61,13 @@
         const rawReset = u.resetsAt ?? u.resets_at;
         if (typeof rawReset === 'number' && rawReset > 1000000000) {
           const d = new Date(rawReset > 100000000000 ? rawReset : rawReset * 1000);
-          if (!Number.isNaN(d.getTime())) planSubtext = 'Resets on ' + (d.getMonth() + 1) + '/' + d.getDate();
+          if (!Number.isNaN(d.getTime())) {
+            const diffMs = d.getTime() - Date.now();
+            const days = Math.floor(diffMs / 86400000);
+            const hours = Math.floor((diffMs % 86400000) / 3600000);
+            const countdown = diffMs <= 0 ? 'resetting now' : days > 0 ? ('in ' + days + 'd ' + hours + 'h') : hours > 0 ? ('in ' + hours + 'h') : 'within an hour';
+            planSubtext = 'Resets ' + countdown + ' (' + (d.getMonth() + 1) + '/' + d.getDate() + ')';
+          }
         }
       }
       const topupVal = (typeof s.topupRowValueLabel === 'string' && s.topupRowValueLabel.trim()) || '';

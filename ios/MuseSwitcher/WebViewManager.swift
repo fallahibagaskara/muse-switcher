@@ -2139,6 +2139,16 @@ enum AutoApproveScript {
       return false;
     };
     setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 1400);
+    // Upstream v1.9.3 engine: fast MutationObserver scan (debounced);
+    // all fork vetting/cooldown/rate-cap rules still decide.
+    if (typeof MutationObserver === 'function' && !window.__museAutoApproveObserver) {
+      let scanTimer = 0;
+      window.__museAutoApproveObserver = new MutationObserver(() => {
+        if (window.__museAutoApprove !== true || scanTimer) return;
+        scanTimer = setTimeout(() => { scanTimer = 0; try { window.__museScanAutoApprove(); } catch (_) {} }, 250);
+      });
+      try { window.__museAutoApproveObserver.observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
+    }
   } catch (_) {}
 })();
 """#

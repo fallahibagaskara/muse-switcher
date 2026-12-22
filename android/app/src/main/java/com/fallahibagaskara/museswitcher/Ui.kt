@@ -241,6 +241,22 @@ object L10n {
     )
 
     private val id: Map<String, String> = mapOf(
+        "Search messages" to "Cari pesan",
+        "Search" to "Cari",
+        "Compare view" to "Tampilan banding",
+        "Compare view — replies side by side" to "Tampilan banding — balasan berdampingan",
+        "Swipe sideways to see every reply. Tap Adopt to make one the shared baseline for the next round." to "Geser menyamping untuk melihat semua balasan. Ketuk Adopsi untuk menjadikannya baseline bersama ronde berikutnya.",
+        "No member replies yet. Send a question and replies will appear side by side here." to "Belum ada balasan anggota. Kirim pertanyaan dan balasan akan tampil berdampingan di sini.",
+        "No replies match the search. Clear the search to see replies side by side." to "Tidak ada balasan yang cocok dengan pencarian. Hapus pencarian untuk melihat balasan berdampingan.",
+        "Waiting for member replies…" to "Menunggu balasan anggota…",
+        "Adopted" to "Teradopsi",
+        "List view" to "Tampilan daftar",
+        "Export as Markdown" to "Ekspor sebagai Markdown",
+        "Adopt" to "Adopsi",
+        "Adopted as next-round baseline." to "Diadopsi sebagai baseline ronde berikutnya.",
+        "Share this proxy with another account?" to "Bagikan proxy ini dengan akun lain?",
+        "Share anyway" to "Tetap bagikan",
+        "No app found to share with." to "Tidak ada aplikasi untuk berbagi.",
         "Commander" to "Komandan",
         "Stopped" to "Dihentikan",
         "Quote" to "Kutip",
@@ -313,8 +329,8 @@ object L10n {
             "Muse Switcher menyimpan tiap akun di profil browser terisolasi sendiri, yang butuh Multi-Profile API di Android System WebView terkini. WebView perangkat ini tidak mendukungnya, dan aplikasi tidak akan beralih ke tukar-menukar cookies — justru begitu login tercampur.",
         "Current WebView package" to "Paket WebView saat ini",
         "Update Android System WebView" to "Perbarui Android System WebView",
-        "On some phones WebView comes from Chrome instead — update Chrome if the store says WebView is already current. Emulators need a recent Google APIs / Play system image; old images ship an old WebView. Then reopen Muse Switcher." to
-            "Di beberapa HP, WebView berasal dari Chrome — perbarui Chrome kalau store bilang WebView sudah terkini. Emulator butuh system image Google APIs / Play terbaru; image lama membawa WebView lama. Lalu buka lagi Muse Switcher.",
+        "On some phones WebView comes from Chrome instead — update Chrome if the store says WebView is already current. Emulators need a recent Google APIs / Play system image; old images ship an old WebView. On HarmonyOS / Droitong-style environments the system WebView may not be updatable — use a device with Android System WebView 119+. Then reopen Muse Switcher." to
+            "Di beberapa HP, WebView berasal dari Chrome — perbarui Chrome kalau store bilang WebView sudah terkini. Emulator butuh system image Google APIs / Play terbaru; image lama membawa WebView lama. Di lingkungan HarmonyOS / Droitong, WebView sistem mungkin tidak bisa diperbarui — pakai perangkat dengan Android System WebView 119+. Lalu buka lagi Muse Switcher.",
         "No store or browser found on this device." to
             "Store atau browser tidak ditemukan di perangkat ini.",
         "unknown" to "tidak diketahui",
@@ -485,8 +501,8 @@ object L10n {
         "Honest Android limit: Android applies one proxy to the whole app at a time, not per account profile. This app switches it to the account in use before that account loads or sends, reloads a page that was loaded under another route, and runs group turns with different proxies one at a time so no account ever sends through another's proxy. On iPhone and desktop each account truly has its own." to
             "Limit Android yang jujur: Android menerapkan satu proxy untuk seluruh aplikasi sekaligus, bukan per profil akun. Aplikasi ini menggantinya ke akun yang sedang dipakai sebelum akun itu dimuat atau mengirim, memuat ulang halaman yang dimuat lewat rute lain, dan menjalankan giliran grup dengan proxy berbeda satu per satu agar tidak ada akun yang mengirim lewat proxy akun lain. Di iPhone dan desktop tiap akun benar-benar punya sendiri.",
         "Use a dedicated proxy for this account" to "Pakai proxy khusus untuk akun ini",
-        "Android note: SOCKS5 with a username/password cannot be sent by Android's WebView (a Chromium limit) — such a proxy will fail to load. Use the provider's HTTP endpoint for password proxies, or IP whitelist for SOCKS5. HTTP username/password works." to
-            "Catatan Android: SOCKS5 dengan username/password tidak bisa dikirim oleh WebView Android (limit Chromium) — proxy seperti itu akan gagal dimuat. Pakai endpoint HTTP provider untuk proxy ber-password, atau whitelist IP untuk SOCKS5. Username/password HTTP bisa.",
+        "Android note: HTTP and SOCKS5 proxies with a username/password are bridged through a local loopback relay inside the app, so both work per account. The proxy applies to the account in use and switches when you switch accounts." to
+            "Catatan Android: proxy HTTP dan SOCKS5 dengan username/password dijembatani lewat relay loopback lokal di dalam aplikasi, jadi keduanya bisa per akun. Proxy berlaku untuk akun yang sedang dipakai dan berganti saat kamu pindah akun.",
         "Username (optional)" to "Username (opsional)",
         "Password (saved — leave blank to keep)" to
             "Password (tersimpan — kosongkan untuk mempertahankan)",
@@ -607,8 +623,8 @@ object L10n {
             "Pilih negara atau kota asal akun itu ingin terlihat, dan berapa proxy yang kamu butuhkan — satu per akun yang ingin kamu pisahkan.",
         "The provider gives you a host, a port, and usually a username and password, often as one line:" to
             "Provider memberimu host, port, dan biasanya username dan password, sering dalam satu baris:",
-        "On Android, prefer the HTTP endpoint when the proxy has a username/password: Android's WebView cannot send a SOCKS5 password (a Chromium limit), so a password-protected SOCKS5 proxy will not load here. SOCKS5 without a password (IP whitelist) works, and HTTP with a password works." to
-            "Di Android, utamakan endpoint HTTP saat proxy punya username/password: WebView Android tidak bisa mengirim password SOCKS5 (limit Chromium), jadi proxy SOCKS5 ber-password tidak akan dimuat di sini. SOCKS5 tanpa password (whitelist IP) bisa, dan HTTP dengan password bisa.",
+        "On Android, HTTP and SOCKS5 proxies with a username/password both work: the app bridges them through a local loopback relay, per account." to
+            "Di Android, proxy HTTP dan SOCKS5 dengan username/password keduanya bisa: aplikasi menjembataninya lewat relay loopback lokal, per akun.",
         "Some providers authenticate by IP whitelist instead of a password: you register your own IP with them and leave username and password empty here. That breaks when your IP changes (mobile data changes it often), so username + password over HTTP is easier on a phone." to
             "Beberapa provider mengautentikasi lewat whitelist IP, bukan password: kamu mendaftarkan IP kamu ke mereka dan mengosongkan username dan password di sini. Itu rusak saat IP kamu berubah (data seluler sering mengubahnya), jadi username + password lewat HTTP lebih gampang di HP.",
         "Putting it on an account" to "Memasangnya di akun",

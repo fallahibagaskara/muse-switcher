@@ -99,6 +99,26 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.7
+
+- **Upstream v1.9.3–v1.9.5 safe package (cherry-picked and credited)** —
+  Issue #19 improvements (configurable download folder, duplicate-proxy
+  warning, quota hover with reset countdown, proxy-test badge, redacted
+  diagnostics export), group compare view & adopt, skip/reroute with
+  cooldown, live approval badges, group search/Markdown export/compact,
+  group-chat #23 regression fix, Windows socks5h remote DNS and LAN
+  relay white-screen fix, relay inline images/video/links plus
+  approve/deny with details, stop generation and photo send.
+- **Android per-account proxy auth relay** — HTTP and SOCKS5 proxies
+  with username/password are bridged through a local loopback relay,
+  so password SOCKS5 now works per account on Android too.
+- **Auto-approve engine refresh** — faster MutationObserver scanning
+  and React pointer-event clicks; fork rules unchanged (Filtered/Full,
+  "Always allow" is never auto-clicked).
+- Mobile ports: group search/compare/adopt/Markdown export,
+  duplicate-proxy warning and quota reset countdown on iOS and Android.
+  Skip/reroute per message is desktop-only for now.
+
 ### New in v1.8.6
 
 - **Group chat v1.9.0 on all four platforms (upstream, cherry-picked

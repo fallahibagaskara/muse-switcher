@@ -118,6 +118,9 @@ class MainActivity : Activity() {
     private var chipAuto = false
     private var chipGroupId: String? = null
     private var discussionRounds = 1
+    private var groupSearchText = ""
+    private var groupCompareView = false
+    private val adoptedGroupMsgIds = mutableSetOf<String>()
     private var quoteMessage: GroupChatMessage? = null
     private val pendingAttachments = mutableListOf<GroupChatAttachment>()
     private var threadExtras: LinearLayout? = null
@@ -260,6 +263,17 @@ class MainActivity : Activity() {
         root.addView(webLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         root.addView(uiLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         root.addView(popupLayer, FrameLayout.LayoutParams(ui.match, ui.match))
+        // Upstream v1.9.5 IME inset: keep content above the keyboard
+        // even when adjustResize is ignored (edge-to-edge devices).
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val imeBottom = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+            } else {
+                @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+            }
+            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, imeBottom)
+            insets
+        }
         setContentView(root)
         // Update banner from the cached check (no network yet), then
         // the once-a-day check itself. A pending update download from
@@ -437,7 +451,9 @@ class MainActivity : Activity() {
                 "On some phones WebView comes from Chrome instead — update Chrome " +
                     "if the store says WebView is already current. Emulators need a " +
                     "recent Google APIs / Play system image; old images ship an old " +
-                    "WebView. Then reopen Muse Switcher."
+                    "WebView. On HarmonyOS / Droitong-style environments the " +
+                    "system WebView may not be updatable \u2014 use a device with " +
+                    "Android System WebView 119+. Then reopen Muse Switcher."
             )
         )
     }
@@ -3250,10 +3266,10 @@ class MainActivity : Activity() {
         col.addView(typeRow)
         col.addView(ui.spacer(6))
         col.addView(ui.mutedLabel(
-            "Android note: SOCKS5 with a username/password cannot be sent by Android's " +
-                "WebView (a Chromium limit) \u2014 such a proxy will fail to load. Use the " +
-                "provider's HTTP endpoint for password proxies, or IP whitelist for " +
-                "SOCKS5. HTTP username/password works.", 12f))
+            "Android note: HTTP and SOCKS5 proxies with a username/password are " +
+                "bridged through a local loopback relay inside the app, so both work " +
+                "per account. The proxy applies to the account in use and switches " +
+                "when you switch accounts.", 12f))
         col.addView(ui.spacer(12))
 
         val hostInput = ui.input("Host (gate.example.com)", existing?.host ?: "")
@@ -3361,12 +3377,6 @@ class MainActivity : Activity() {
             testLabel.text = L10n.tr("Testing\u2026")
             scope.launch {
                 var message = webViews.testProxy(settings, checked.second)
-                if (settings.type == ProxyType.SOCKS5 && !settings.username.isNullOrEmpty()) {
-                    message += L10n.tr(
-                        "\nNote: this test can pass while the account page still " +
-                            "fails \u2014 Android's WebView cannot send a SOCKS5 password. " +
-                            "Use the provider's HTTP endpoint instead.")
-                }
                 if (!webViews.proxySupported()) {
                     message += L10n.tr(
                         "\nWarning: this device's WebView does not support proxy " +
@@ -3379,7 +3389,9 @@ class MainActivity : Activity() {
         col.addView(testLabel)
         col.addView(ui.spacer(16))
 
-        col.addView(ui.button("Save", primary = true) {
+        var duplicateProxyConfirmed = false
+        lateinit var saveProxyBtn: android.widget.Button
+        saveProxyBtn = ui.button("Save", primary = true) {
             if (engine.isRunning) {
                 alert("Group round running",
                     "Wait for the group round to finish (or cancel it) before changing " +
@@ -3388,6 +3400,25 @@ class MainActivity : Activity() {
             }
             val checked = validated(forTest = false) ?: return@button
             val settings = checked.first
+            if (!duplicateProxyConfirmed && settings != null && settings.enabled) {
+                val duplicates = store.accounts.filter { other ->
+                    other.id != acc.id && other.proxy?.enabled == true &&
+                        other.proxy?.type == settings.type &&
+                        other.proxy?.host?.lowercase() == settings.host.lowercase() &&
+                        other.proxy?.port == settings.port &&
+                        (other.proxy?.username ?: "") == (settings.username ?: "")
+                }
+                if (duplicates.isNotEmpty()) {
+                    confirm("Share this proxy with another account?",
+                        "Account(s) " + duplicates.joinToString(", ") { it.name } +
+                            " already use this proxy. Sharing one exit IP can link the accounts.",
+                        "Share anyway") {
+                        duplicateProxyConfirmed = true
+                        saveProxyBtn.performClick()
+                    }
+                    return@button
+                }
+            }
             if (settings != null) {
                 val typedPassword = passInput.text.toString()
                 settings.passwordCipher = when {
@@ -3417,7 +3448,8 @@ class MainActivity : Activity() {
                     "Proxy removed. The account uses your normal connection."
                 })
             show(proxyReturn)
-        }, ui.lp(ui.match))
+        }
+        col.addView(saveProxyBtn, ui.lp(ui.match))
         if (existing != null) {
             col.addView(ui.spacer(10))
             col.addView(ui.button("Remove proxy from this account", dangerBtn = true) {
@@ -3692,7 +3724,7 @@ class MainActivity : Activity() {
         bullet("http://user:pass@gate.example.com:8080")
         bullet("socks5://user:pass@gate.example.com:1080")
         bullet("gate.example.com:8080:user:pass")
-        step(4, "On Android, prefer the HTTP endpoint when the proxy has a username/password: Android's WebView cannot send a SOCKS5 password (a Chromium limit), so a password-protected SOCKS5 proxy will not load here. SOCKS5 without a password (IP whitelist) works, and HTTP with a password works.")
+        step(4, "On Android, HTTP and SOCKS5 proxies with a username/password both work: the app bridges them through a local loopback relay, per account.")
         note("Some providers authenticate by IP whitelist instead of a password: you register your own IP with them and leave username and password empty here. That breaks when your IP changes (mobile data changes it often), so username + password over HTTP is easier on a phone.")
 
         section("Putting it on an account")
@@ -3843,9 +3875,81 @@ class MainActivity : Activity() {
             messages.addView(ui.mutedLabel(
                 "No rounds yet. Write a prompt below. No mention sends to everyone; @name picks members, @Muse picks the account with the healthiest quota."))
         }
-        for (m in group.messages) {
-            messages.addView(messageView(groupId, m))
+        var visible = group.messages.toList()
+        val query = groupSearchText.trim().lowercase()
+        if (query.isNotEmpty()) {
+            visible = visible.filter {
+                it.content.lowercase().contains(query) ||
+                    it.senderName.lowercase().contains(query)
+            }
+        }
+        if (groupCompareView && group.messages.isNotEmpty()) {
+            // Compare: each round's replies as side-by-side columns you
+            // swipe horizontally, Adopt visible on every column. Never
+            // blank: no replies / no search matches says so explicitly.
+            messages.addView(ui.label(
+                "Compare view — replies side by side", 15f, ui.text, true))
+            messages.addView(ui.mutedLabel(
+                "Swipe sideways to see every reply. Tap Adopt to make one " +
+                    "the shared baseline for the next round.", 12f))
             messages.addView(ui.spacer(10))
+            val turns = mutableListOf<Pair<GroupChatMessage?, MutableList<GroupChatMessage>>>()
+            for (m in visible) {
+                if (m.isUser) {
+                    turns.add(m to mutableListOf())
+                } else if (turns.isEmpty()) {
+                    turns.add(null to mutableListOf(m))
+                } else {
+                    turns.last().second.add(m)
+                }
+            }
+            if (turns.none { it.second.isNotEmpty() }) {
+                messages.addView(ui.mutedLabel(
+                    if (query.isEmpty())
+                        "No member replies yet. Send a question and replies " +
+                            "will appear side by side here."
+                    else
+                        "No replies match the search. Clear the search to " +
+                            "see replies side by side.", 13f))
+                messages.addView(ui.spacer(10))
+            }
+            for ((user, replies) in turns) {
+                if (user != null) {
+                    messages.addView(messageView(groupId, user))
+                    messages.addView(ui.spacer(10))
+                }
+                if (replies.isEmpty()) {
+                    messages.addView(ui.mutedLabel("Waiting for member replies…", 13f))
+                    messages.addView(ui.spacer(10))
+                } else {
+                    val row = ui.row()
+                    for (m in replies) {
+                        val col = ui.column()
+                        col.addView(messageView(groupId, m))
+                        if (m.content.isNotEmpty()) {
+                            col.addView(ui.spacer(6))
+                            val adopted = m.id in adoptedGroupMsgIds
+                            col.addView(ui.button(
+                                if (adopted) "Adopted" else "Adopt",
+                                primary = !adopted) {
+                                if (!adopted) adoptMessage(groupId, m)
+                            })
+                        }
+                        row.addView(col, ui.lp(ui.dp(300), end = 12))
+                    }
+                    val scroll = HorizontalScrollView(this).apply {
+                        isHorizontalScrollBarEnabled = false
+                        addView(row)
+                    }
+                    messages.addView(scroll)
+                    messages.addView(ui.spacer(10))
+                }
+            }
+        } else {
+            for (m in visible) {
+                messages.addView(messageView(groupId, m))
+                messages.addView(ui.spacer(10))
+            }
         }
         // Chips: targets used only when the text names nobody (iOS rule).
         threadChips?.let { chips ->
@@ -3883,6 +3987,18 @@ class MainActivity : Activity() {
                 }, ui.lp(ui.wrap))
                 extras.addView(row)
             }
+            val searchRow = ui.row()
+            val searchInput = ui.input("Search messages", groupSearchText)
+            searchRow.addView(searchInput, ui.lp(0, weight = 1f, end = 8))
+            searchRow.addView(ui.button("Search") {
+                groupSearchText = searchInput.text.toString(); updateThread(groupId)
+            }, ui.lp(ui.wrap, end = 6))
+            searchRow.addView(ui.chip(
+                if (groupCompareView) "List view" else "Compare view", groupCompareView) {
+                groupCompareView = !groupCompareView; updateThread(groupId)
+            }, ui.lp(ui.wrap))
+            extras.addView(searchRow)
+            extras.addView(ui.spacer(6))
             val toolRow = ui.row()
             toolRow.addView(ui.chip("Photo", false) { pickGroupPhoto() },
                 ui.lp(ui.wrap, end = 6))
@@ -3994,8 +4110,27 @@ class MainActivity : Activity() {
         return card
     }
 
+
+    private fun adoptMessage(groupId: String, m: GroupChatMessage) {
+        val group = store.group(groupId) ?: return
+        if (m.id in adoptedGroupMsgIds || m.content.isEmpty()) return
+        adoptedGroupMsgIds.add(m.id)
+        val snippet = "[Adopted baseline \u00b7 ${m.senderName}] " +
+            m.content.take(1200)
+        group.sharedContext =
+            (group.sharedContext.trim() + "\n\n" + snippet)
+                .trim().take(8000)
+        store.saveGroups()
+        engine.invalidateKnowledge(groupId)
+        toast("Adopted as next-round baseline.")
+        updateThread(groupId)
+    }
+
     private fun messageMenu(groupId: String, m: GroupChatMessage) {
         val options = mutableListOf("Copy text", "Quote")
+        if (!m.isUser && m.content.isNotEmpty() && m.id !in adoptedGroupMsgIds) {
+            options.add("Adopt")
+        }
         if (!m.isUser && store.account(m.accountId) != null) options.add("Continue in account")
         if (!m.isUser && m.status in listOf(
                 GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT,
@@ -4015,6 +4150,7 @@ class MainActivity : Activity() {
                         updateThread(groupId)
                         threadComposer?.requestFocus()
                     }
+                    "Adopt" -> adoptMessage(groupId, m)
                     "Continue in account" -> m.accountId?.let { show(Screen.Account(it)) }
                     "Retry" -> engine.retry(groupId, m.id)?.let { alert("Not retried", it) }
                 }
@@ -4127,15 +4263,37 @@ class MainActivity : Activity() {
         val options = arrayOf(
             L10n.tr("Share latest round as PNG"),
             L10n.tr("Share all as long PNG"),
+            L10n.tr("Export as Markdown"),
             L10n.tr("Apply scenario template"))
         AlertDialog.Builder(this).setTitle(group.name.ifEmpty { "Group" })
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> shareGroupPng(group, latestRoundOnly = true)
                     1 -> shareGroupPng(group, latestRoundOnly = false)
+                    2 -> shareGroupMarkdown(group)
                     else -> templatePicker(group)
                 }
             }.show()
+    }
+
+    private fun shareGroupMarkdown(group: GroupChatGroup) {
+        val md = buildString {
+            append("# ").append(group.name).append("\n\n")
+            for (m in group.messages) {
+                append("## ").append(m.senderName).append("\n\n")
+                append(m.content).append("\n\n")
+            }
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/markdown"
+            putExtra(Intent.EXTRA_SUBJECT, group.name)
+            putExtra(Intent.EXTRA_TEXT, md)
+        }
+        try {
+            startActivity(Intent.createChooser(send, L10n.tr("Export as Markdown")))
+        } catch (e: Exception) {
+            toast("No app found to share with.")
+        }
     }
 
     private fun templatePicker(group: GroupChatGroup) {

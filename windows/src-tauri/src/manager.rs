@@ -94,6 +94,7 @@ struct InnerState {
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   proxy_states: HashMap<String, AccountProxyState>,
+  account_auto_approve_counts: HashMap<String, u32>,
   syncing_account_ids: HashSet<String>,
   typed_email_hints: HashMap<String, String>,
   busy_members: HashSet<String>,
@@ -102,6 +103,8 @@ struct InnerState {
   group_run_gen: HashMap<String, u64>,
   group_cancel_flags: HashMap<String, (Arc<AtomicBool>, Arc<Notify>)>,
   cooldown_until_ms: HashMap<String, i64>,
+  video_cooldown_until_ms: HashMap<String, i64>,
+  message_turn_gen: HashMap<String, u64>,
   last_assigned_ms: HashMap<String, i64>,
   sticky_channel_account: HashMap<String, MemberKey>,
   group_context_synced: HashMap<String, String>,
@@ -115,6 +118,7 @@ pub struct AppManager {
   inner: Mutex<InnerState>,
   usage_tracker: Arc<crate::usage::UsageTracker>,
   minimize_to_tray_flag: AtomicBool,
+  download_dir_cache: std::sync::RwLock<String>,
 }
 
 fn is_safe_account_id(id: &str) -> bool {
@@ -203,9 +207,11 @@ impl AppManager {
 
     let minimize_to_tray_flag = AtomicBool::new(store.settings.minimize_to_tray);
     let usage_tracker = Arc::new(crate::usage::UsageTracker::new(&base));
+    let download_dir_cache = std::sync::RwLock::new(store.settings.download_dir.clone());
     Self {
       usage_tracker,
       minimize_to_tray_flag,
+      download_dir_cache,
       inner: Mutex::new(InnerState {
         user_data_dir: base,
         store_path,
@@ -228,6 +234,7 @@ impl AppManager {
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
         proxy_states: HashMap::new(),
+        account_auto_approve_counts: HashMap::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
         busy_members: HashSet::new(),
@@ -236,6 +243,8 @@ impl AppManager {
         group_run_gen: HashMap::new(),
         group_cancel_flags: HashMap::new(),
         cooldown_until_ms: HashMap::new(),
+        video_cooldown_until_ms: HashMap::new(),
+        message_turn_gen: HashMap::new(),
         last_assigned_ms: HashMap::new(),
         sticky_channel_account: HashMap::new(),
         group_context_synced: HashMap::new(),
@@ -278,14 +287,20 @@ impl AppManager {
           message: v.clone(),
         })
         .collect(),
-      account_bot_states: st
-        .account_bot_states
-        .iter()
-        .map(|(k, v)| AccountBotState {
-          account_id: k.clone(),
-          status: v.clone(),
-        })
-        .collect(),
+      account_bot_states: {
+        let mut all_ids: HashSet<String> = st.account_bot_states.keys().cloned().collect();
+        for k in st.account_auto_approve_counts.keys() {
+          all_ids.insert(k.clone());
+        }
+        all_ids
+          .into_iter()
+          .map(|k| AccountBotState {
+            status: st.account_bot_states.get(&k).cloned().unwrap_or_else(|| "idle".into()),
+            auto_approve_count: st.account_auto_approve_counts.get(&k).copied(),
+            account_id: k,
+          })
+          .collect()
+      },
       proxy_states: Self::current_proxy_states_locked(st),
       syncing_account_ids: st.syncing_account_ids.iter().cloned().collect(),
       group_chats: st.store.group_chats.clone(),
@@ -585,8 +600,64 @@ impl AppManager {
     serde_json::from_str::<Value>(&raw).ok()
   }
 
-  fn unique_downloads_dest(suggested: &str) -> PathBuf {
-    let dl_dir = dirs::download_dir().unwrap_or_else(|| std::env::temp_dir());
+  fn is_valid_absolute_or_unc_download_path(p: &str) -> bool {
+    let bytes = p.as_bytes();
+    // Windows drive-rooted path: e.g. D:\Downloads or D:/Downloads (rejects drive-relative "D:foo")
+    if bytes.len() >= 3
+      && bytes[0].is_ascii_alphabetic()
+      && bytes[1] == b':'
+      && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+      return true;
+    }
+    // Windows UNC path: \\server\share or \\server\share\dir
+    if let Some(rest) = p.strip_prefix("\\\\") {
+      let mut parts = rest.split('\\').filter(|s| !s.is_empty());
+      return parts.next().is_some() && parts.next().is_some();
+    }
+    // POSIX absolute path (for non-Windows hosts / tests)
+    #[cfg(not(windows))]
+    if p.starts_with('/') {
+      return true;
+    }
+    false
+  }
+
+  fn validate_download_dir(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+      return Ok(String::new());
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+      return Err("Download folder path contains invalid control characters".into());
+    }
+    if !Self::is_valid_absolute_or_unc_download_path(trimmed) {
+      return Err("Download folder must be an absolute path (for example D:\\Downloads) or a UNC path".into());
+    }
+    let pb = PathBuf::from(trimmed);
+    if pb.exists() {
+      if !pb.is_dir() {
+        return Err("That path is a file, not a folder".into());
+      }
+    } else if let Err(e) = fs::create_dir_all(&pb) {
+      return Err(format!("Could not create or access the download folder: {e}"));
+    }
+    Ok(trimmed.to_string())
+  }
+
+  fn effective_downloads_dir(custom: &str) -> PathBuf {
+    let trimmed = custom.trim();
+    if !trimmed.is_empty() && Self::is_valid_absolute_or_unc_download_path(trimmed) {
+      let pb = PathBuf::from(trimmed);
+      if pb.is_dir() || (!pb.exists() && fs::create_dir_all(&pb).is_ok()) {
+        return pb;
+      }
+    }
+    dirs::download_dir().unwrap_or_else(|| std::env::temp_dir())
+  }
+
+  fn unique_downloads_dest(suggested: &str, custom_dir: &str) -> PathBuf {
+    let dl_dir = Self::effective_downloads_dir(custom_dir);
     let _ = fs::create_dir_all(&dl_dir);
     let base_name = std::path::Path::new(suggested.trim())
       .file_name()
@@ -1238,7 +1309,13 @@ impl AppManager {
               .map(|s| s.to_string())
           })
           .unwrap_or_else(|| format!("muse-file-{}", now_ms()));
-        let dest = Self::unique_downloads_dest(&suggested);
+        let custom_dir = self
+          .download_dir_cache
+          .read()
+          .ok()
+          .map(|g| g.clone())
+          .unwrap_or_default();
+        let dest = Self::unique_downloads_dest(&suggested, &custom_dir);
         *destination = dest.clone();
         let dl_id = uuid::Uuid::new_v4().to_string();
         let url_key = url.as_str().to_string();
@@ -1480,6 +1557,12 @@ impl AppManager {
         st.account_bot_states.insert(account_id.into(), bot_status.into());
         changed = true;
       }
+      if let Some(cnt) = obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32) {
+        if st.account_auto_approve_counts.get(account_id).copied() != Some(cnt) {
+          st.account_auto_approve_counts.insert(account_id.into(), cnt);
+          changed = true;
+        }
+      }
 
       if obj.get("loggedOut").and_then(|v| v.as_bool()) == Some(true) {
         if st.store.accounts[idx].auth_state != "logged_out" {
@@ -1651,15 +1734,43 @@ impl AppManager {
     let Some(val) = Self::eval_json(&wv, muse_scripts::LIGHT_BOT_STATUS_PROBE_JS).await else {
       return;
     };
-    let Some(status) = val.as_str() else { return };
+    let (status_owned, cnt_opt): (String, Option<u32>) = if let Some(s) = val.as_str() {
+      let trimmed = s.trim();
+      if trimmed.starts_with('{') {
+        if let Ok(obj) = serde_json::from_str::<Value>(trimmed) {
+          (
+            obj.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32),
+          )
+        } else {
+          (String::new(), None)
+        }
+      } else {
+        (trimmed.to_string(), None)
+      }
+    } else if let Some(obj) = val.as_object() {
+      (
+        obj.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32),
+      )
+    } else {
+      return;
+    };
+    let valid_status = matches!(status_owned.as_str(), "idle" | "working" | "needs_auth");
     let changed = {
       let mut st = self.inner.lock().await;
-      if st.account_bot_states.get(account_id).map(String::as_str) != Some(status) {
-        st.account_bot_states.insert(account_id.into(), status.into());
-        true
-      } else {
-        false
+      let mut c = false;
+      if valid_status && st.account_bot_states.get(account_id).map(String::as_str) != Some(status_owned.as_str()) {
+        st.account_bot_states.insert(account_id.into(), status_owned);
+        c = true;
       }
+      if let Some(cnt) = cnt_opt {
+        if st.account_auto_approve_counts.get(account_id).copied() != Some(cnt) {
+          st.account_auto_approve_counts.insert(account_id.into(), cnt);
+          c = true;
+        }
+      }
+      c
     };
     if changed {
       self.emit_snapshot(app).await;
@@ -2232,7 +2343,7 @@ impl AppManager {
       }
 
       "updateAccount" => {
-        let id = arg0.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?.to_string();
+        let id = arg0.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?.to_string();
         let mut needs_recreate = false;
         let mut proxy_changed = false;
         let mut imported_cookies: Vec<CookieSpec> = vec![];
@@ -2441,6 +2552,8 @@ impl AppManager {
             }
           }
           st.store.accounts.retain(|a| a.id != id);
+          st.account_auto_approve_counts.remove(&id);
+          st.video_cooldown_until_ms.remove(&id);
           for g in &mut st.store.group_chats {
             g.members.retain(|m| !(m.kind == "muse" && m.id == id));
           }
@@ -2519,6 +2632,7 @@ impl AppManager {
             a.cookie_expires_at_ms = None;
             a.cookie_session_only = false;
           }
+          st.account_auto_approve_counts.remove(&id);
           st.notice = Some("已清理该账号会话，请重新登录".into());
           safe_profile_dir(&st.user_data_dir, &id)?
         };
@@ -2814,10 +2928,36 @@ impl AppManager {
             let _ = open::that(PathBuf::from(p).parent().unwrap_or(std::path::Path::new(".")));
           }
         } else {
-          let dl = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+          let custom_dir = self
+            .download_dir_cache
+            .read()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+          let dl = Self::effective_downloads_dir(&custom_dir);
           let _ = open::that(dl);
         }
         Ok(Value::Bool(true))
+      }
+
+      "pickDownloadDir" => {
+        let cur_dir = self
+          .download_dir_cache
+          .read()
+          .ok()
+          .map(|g| g.clone())
+          .unwrap_or_default();
+        let start_dir = Self::effective_downloads_dir(&cur_dir);
+        let picked = tokio::task::spawn_blocking(move || {
+          rfd::FileDialog::new()
+            .set_directory(&start_dir)
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
+        })
+        .await
+        .ok()
+        .flatten();
+        Ok(picked.map(Value::String).unwrap_or(Value::Null))
       }
 
       "cancelDownload" => {
@@ -3124,6 +3264,12 @@ impl AppManager {
         let stop_targets = {
           let mut st = self.inner.lock().await;
           let targets = Self::cancel_group_tasks_locked(&mut st, gid);
+          if let Some(g) = st.store.group_chats.iter().find(|g| g.id == gid) {
+            let ids: Vec<String> = g.messages.iter().map(|m| m.id.clone()).collect();
+            for mid in ids {
+              st.message_turn_gen.remove(&mid);
+            }
+          }
           st.store.group_chats.retain(|g| g.id != gid);
           if st.active_group_id.as_deref() == Some(gid) {
             st.active_group_id = st.store.group_chats.first().map(|g| g.id.clone());
@@ -3203,10 +3349,14 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           let targets = Self::cancel_group_tasks_locked(&mut st, gid);
           let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("Group chat not found")?;
+          let cleared_ids: Vec<String> = g.messages.iter().map(|m| m.id.clone()).collect();
           g.messages.clear();
           g.thread_bindings.clear();
           if !keep_ctx {
             g.shared_context.clear();
+          }
+          for mid in cleared_ids {
+            st.message_turn_gen.remove(&mid);
           }
           st.group_context_synced.retain(|k, _| !k.starts_with(&format!("{gid}|")));
           targets
@@ -3232,6 +3382,17 @@ impl AppManager {
           .and_then(|v| v.as_u64())
           .unwrap_or(1)
           .clamp(1, 5) as usize;
+        if let Some(arr) = arg0.get("cooldownAccountIds").and_then(|v| v.as_array()) {
+          let mut st = self.inner.lock().await;
+          let now = now_ms();
+          let ttl: i64 = 15 * 60 * 1000;
+          st.video_cooldown_until_ms.clear();
+          for item in arr {
+            if let Some(id) = item.as_str() {
+              st.video_cooldown_until_ms.insert(id.to_string(), now + ttl);
+            }
+          }
+        }
         let snap = self
           .send_group_message(app, gid, content, targets, auto_ch, attachments, quote, discussion_rounds)
           .await?;
@@ -3250,10 +3411,31 @@ impl AppManager {
         self.save_group_share_image(app, data_url, suggested).await
       }
 
+      "saveGroupMarkdown" => {
+        let md_content = arg0.as_str().ok_or("Missing Markdown content")?;
+        let suggested = arg1.as_str().unwrap_or("muse-group-chat.md");
+        self.save_group_markdown(app, md_content, suggested).await
+      }
+
       "retryGroupMessage" => {
         let gid = arg0.as_str().ok_or("Missing groupId")?.to_string();
-        let mid = arg1.as_str().ok_or("缺少 messageId")?.to_string();
+        let mid = arg1.as_str().ok_or("Missing messageId")?.to_string();
         let snap = self.retry_group_message(app, gid, mid).await?;
+        Ok(serde_json::to_value(snap).unwrap())
+      }
+
+      "skipGroupMessage" => {
+        let gid = arg0.as_str().ok_or("Missing groupId")?.to_string();
+        let mid = arg1.as_str().ok_or("Missing messageId")?.to_string();
+        let snap = self.skip_group_message(app, gid, mid).await?;
+        Ok(serde_json::to_value(snap).unwrap())
+      }
+
+      "rerouteGroupMessage" => {
+        let gid = arg0.as_str().ok_or("Missing groupId")?.to_string();
+        let mid = arg1.as_str().ok_or("Missing messageId")?.to_string();
+        let target_acc_id = arg2.as_str().ok_or("Missing targetAccountId")?.to_string();
+        let snap = self.reroute_group_message(app, gid, mid, target_acc_id).await?;
         Ok(serde_json::to_value(snap).unwrap())
       }
 
@@ -3660,6 +3842,13 @@ impl AppManager {
           }
           if let Some(iv) = arg0.get("silentSyncIntervalMins").and_then(|v| v.as_i64()) {
             st.store.settings.silent_sync_interval_mins = iv.clamp(0, 120) as i32;
+          }
+          if let Some(dl_raw) = arg0.get("downloadDir").and_then(|v| v.as_str()) {
+            let validated = Self::validate_download_dir(dl_raw)?;
+            st.store.settings.download_dir = validated.clone();
+            if let Ok(mut guard) = self.download_dir_cache.write() {
+              *guard = validated;
+            }
           }
           if let Some(acu) = arg0.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
             st.store.settings.auto_check_updates = acu;
@@ -4220,9 +4409,11 @@ impl AppManager {
       };
       if ev.depleted { continue; }
       let k = m.key.key_id();
+      let in_cd = st.cooldown_until_ms.get(&k).copied().unwrap_or(0) > now
+        || (m.key.kind == "muse" && st.video_cooldown_until_ms.get(&m.key.id).copied().unwrap_or(0) > now);
       usable.push((
         m.clone(),
-        st.cooldown_until_ms.get(&k).copied().unwrap_or(0) > now,
+        in_cd,
         st.busy_members.contains(&k),
         ev,
         st.last_assigned_ms.get(&k).copied().unwrap_or(0),
@@ -4392,6 +4583,22 @@ impl AppManager {
     st.group_run_gen.get(group_id).copied().unwrap_or(0) != expected_gen
   }
 
+  async fn is_message_turn_cancelled(
+    &self,
+    group_id: &str,
+    msg_id: &str,
+    expected_gen: u64,
+    expected_msg_gen: u64,
+    cancel: &Arc<AtomicBool>,
+  ) -> bool {
+    if cancel.load(Ordering::SeqCst) {
+      return true;
+    }
+    let st = self.inner.lock().await;
+    st.group_run_gen.get(group_id).copied().unwrap_or(0) != expected_gen
+      || st.message_turn_gen.get(msg_id).copied().unwrap_or(0) != expected_msg_gen
+  }
+
   async fn stop_group_generation(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -4497,6 +4704,79 @@ impl AppManager {
         .to_string();
       {
         self.inner.lock().await.notice = Some(format!("Share image saved to {fname}"));
+      }
+      self.emit_snapshot(app).await;
+      Ok(json!({ "savedPath": path.to_string_lossy().to_string() }))
+    } else {
+      Ok(json!({ "canceled": true }))
+    }
+  }
+
+  async fn save_group_markdown(
+    &self,
+    app: &AppHandle,
+    content: &str,
+    suggested_name: &str,
+  ) -> Result<Value, String> {
+    let clean_raw: String = suggested_name
+      .chars()
+      .map(|c| {
+        if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+          c
+        } else {
+          '-'
+        }
+      })
+      .collect();
+    let mut clean_name = clean_raw
+      .trim_matches(|c| c == '.' || c == '-')
+      .chars()
+      .take(80)
+      .collect::<String>();
+    while clean_name.contains("..") {
+      clean_name = clean_name.replace("..", ".");
+    }
+    let stem_upper = clean_name
+      .strip_suffix(".md")
+      .or_else(|| clean_name.strip_suffix(".MD"))
+      .unwrap_or(&clean_name)
+      .to_ascii_uppercase();
+    let is_win_reserved = matches!(
+      stem_upper.as_str(),
+      "CON" | "PRN" | "AUX" | "NUL"
+        | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+        | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
+    let file_name = if clean_name.is_empty() || is_win_reserved {
+      "muse-group-chat.md".to_string()
+    } else if clean_name.to_ascii_lowercase().ends_with(".md") {
+      clean_name
+    } else {
+      format!("{clean_name}.md")
+    };
+    let md_bytes = content.as_bytes().to_vec();
+    let saved: Option<PathBuf> = tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
+      let path = rfd::FileDialog::new()
+        .add_filter("Markdown", &["md"])
+        .set_file_name(&file_name)
+        .save_file();
+      if let Some(p) = path {
+        fs::write(&p, &md_bytes).map_err(|e| format!("Failed to save Markdown: {e}"))?;
+        Ok(Some(p))
+      } else {
+        Ok(None)
+      }
+    })
+    .await
+    .map_err(|e| format!("Failed to open the save dialog: {e}"))??;
+    if let Some(path) = saved {
+      let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("muse-group-chat.md")
+        .to_string();
+      {
+        self.inner.lock().await.notice = Some(format!("Markdown saved to {fname}"));
       }
       self.emit_snapshot(app).await;
       Ok(json!({ "savedPath": path.to_string_lossy().to_string() }))
@@ -4734,7 +5014,7 @@ impl AppManager {
     group_id: String,
     message_id: String,
   ) -> Result<ManagerSnapshot, String> {
-    let (member, raw_content, auto_ch, attachments, run_gen, cancel_flag, cancel_notify) = {
+    let (member, raw_content, auto_ch, attachments, run_gen, next_msg_gen, cancel_flag, cancel_notify) = {
       let mut st = self.inner.lock().await;
       let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("Group chat not found")?;
       let m_idx = st.store.group_chats[g_idx]
@@ -4757,23 +5037,123 @@ impl AppManager {
         return Err("Missing original question".into());
       }
       let prompt_text = Self::effective_group_prompt(&user_content, user_quote.as_ref(), !user_atts.is_empty());
+      let next_msg_gen = st.message_turn_gen.get(&message_id).copied().unwrap_or(0).saturating_add(1);
+      st.message_turn_gen.insert(message_id.clone(), next_msg_gen);
       st.store.group_chats[g_idx].messages[m_idx].status = "queued".into();
       st.store.group_chats[g_idx].messages[m_idx].content.clear();
       st.store.group_chats[g_idx].messages[m_idx].error = None;
       let (gen, flag, notify) = Self::get_group_cancel_token_locked(&mut st, &group_id);
-      (EligibleMember { key: sender, alias }, prompt_text, auto_ch, user_atts, gen, flag, notify)
+      (EligibleMember { key: sender, alias }, prompt_text, auto_ch, user_atts, gen, next_msg_gen, flag, notify)
     };
     let snap = self.persist_and_emit(app).await;
     let mgr = Arc::clone(self);
     let app_c = app.clone();
     tauri::async_runtime::spawn(async move {
       let _ = mgr
-        .run_member_turn_with_failover(&app_c, &group_id, member, &message_id, &raw_content, None, 0, auto_ch, &attachments, run_gen, &cancel_flag, &cancel_notify)
+        .run_member_turn_with_failover_gen(&app_c, &group_id, member, &message_id, &raw_content, None, 0, auto_ch, &attachments, run_gen, next_msg_gen, &cancel_flag, &cancel_notify)
         .await;
     });
     Ok(snap)
   }
 
+  async fn skip_group_message(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+    message_id: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let stop_targets = {
+      let mut st = self.inner.lock().await;
+      let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("Group chat not found")?;
+      let m_idx = st.store.group_chats[g_idx]
+        .messages
+        .iter()
+        .position(|m| m.id == message_id && m.role == "assistant")
+        .ok_or("Message not found")?;
+      let next_msg_gen = st.message_turn_gen.get(&message_id).copied().unwrap_or(0).saturating_add(1);
+      st.message_turn_gen.insert(message_id.clone(), next_msg_gen);
+      let mut targets = Vec::new();
+      if let Some(sender) = st.store.group_chats[g_idx].messages[m_idx].sender.as_ref() {
+        if sender.kind == "muse" {
+          if let Some(entry) = st.warm_pool.get(&sender.id) {
+            targets.push((entry.webview_label.clone(), st.store.site_adapter_overrides.clone()));
+          }
+        }
+      }
+      st.store.group_chats[g_idx].messages[m_idx].status = "stopped".into();
+      st.store.group_chats[g_idx].messages[m_idx].error = Some("Skipped this member".into());
+      targets
+    };
+    Self::dispatch_stop_to_webviews(app, stop_targets);
+    Ok(self.persist_and_emit(app).await)
+  }
+
+  async fn reroute_group_message(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: String,
+    message_id: String,
+    target_account_id: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let (member, raw_content, attachments, run_gen, next_msg_gen, cancel_flag, cancel_notify, stop_targets) = {
+      let mut st = self.inner.lock().await;
+      let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("Group chat not found")?;
+      let m_idx = st.store.group_chats[g_idx]
+        .messages
+        .iter()
+        .position(|m| m.id == message_id && m.role == "assistant")
+        .ok_or("No message found to reroute")?;
+      let target_alias = st
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.id == target_account_id)
+        .map(|a| a.alias.clone())
+        .ok_or("Target Muse account does not exist")?;
+      let orig_user = st.store.group_chats[g_idx].messages[..m_idx]
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .cloned();
+      let user_content = orig_user.as_ref().map(|m| m.content.clone()).unwrap_or_default();
+      let user_atts = orig_user.as_ref().map(|m| m.attachments.clone()).unwrap_or_default();
+      let user_quote = orig_user.as_ref().and_then(|m| m.quote.clone());
+      if user_content.is_empty() && user_atts.is_empty() {
+        return Err("Missing the original prompt".into());
+      }
+      let prompt_text = Self::effective_group_prompt(&user_content, user_quote.as_ref(), !user_atts.is_empty());
+      let next_msg_gen = st.message_turn_gen.get(&message_id).copied().unwrap_or(0).saturating_add(1);
+      st.message_turn_gen.insert(message_id.clone(), next_msg_gen);
+      let mut stop_targets = Vec::new();
+      if let Some(prev_sender) = st.store.group_chats[g_idx].messages[m_idx].sender.as_ref() {
+        if prev_sender.kind == "muse" {
+          if let Some(entry) = st.warm_pool.get(&prev_sender.id) {
+            stop_targets.push((entry.webview_label.clone(), st.store.site_adapter_overrides.clone()));
+          }
+        }
+      }
+      let new_key = MemberKey { kind: "muse".into(), id: target_account_id };
+      st.store.group_chats[g_idx].messages[m_idx].sender = Some(new_key.clone());
+      st.store.group_chats[g_idx].messages[m_idx].sender_name = target_alias.clone();
+      st.store.group_chats[g_idx].messages[m_idx].status = "queued".into();
+      st.store.group_chats[g_idx].messages[m_idx].content.clear();
+      st.store.group_chats[g_idx].messages[m_idx].error = None;
+      let (gen, flag, notify) = Self::get_group_cancel_token_locked(&mut st, &group_id);
+      (EligibleMember { key: new_key, alias: target_alias }, prompt_text, user_atts, gen, next_msg_gen, flag, notify, stop_targets)
+    };
+    Self::dispatch_stop_to_webviews(app, stop_targets);
+    let snap = self.persist_and_emit(app).await;
+    let mgr = Arc::clone(self);
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+      let _ = mgr
+        .run_member_turn_with_failover_gen(&app_c, &group_id, member, &message_id, &raw_content, None, 0, Some("muse".into()), &attachments, run_gen, next_msg_gen, &cancel_flag, &cancel_notify)
+        .await;
+    });
+    Ok(snap)
+  }
+
+  #[allow(clippy::too_many_arguments)]
   async fn update_msg(
     &self,
     app: &AppHandle,
@@ -4784,8 +5164,27 @@ impl AppManager {
     error: Option<Option<String>>,
     persist: bool,
   ) {
+    let cur_gen = self.inner.lock().await.message_turn_gen.get(msg_id).copied().unwrap_or(0);
+    self.update_msg_checked(app, group_id, msg_id, cur_gen, status, content, error, persist).await;
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn update_msg_checked(
+    &self,
+    app: &AppHandle,
+    group_id: &str,
+    msg_id: &str,
+    expected_msg_gen: u64,
+    status: Option<&str>,
+    content: Option<String>,
+    error: Option<Option<String>>,
+    persist: bool,
+  ) {
     {
       let mut st = self.inner.lock().await;
+      if st.message_turn_gen.get(msg_id).copied().unwrap_or(0) != expected_msg_gen {
+        return;
+      }
       if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
         if let Some(m) = g.messages.iter_mut().find(|m| m.id == msg_id) {
           if let Some(s) = status { m.status = s.into(); }
@@ -5254,19 +5653,58 @@ impl AppManager {
     cancel: &Arc<AtomicBool>,
     cancel_notify: &Arc<Notify>,
   ) -> Option<(EligibleMember, String)> {
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    self
+      .run_member_turn_with_failover_gen(
+        app,
+        group_id,
+        member,
+        msg_id,
+        raw_content,
+        stage_instr,
+        hop_depth,
+        auto_ch,
+        attachments,
+        run_gen,
+        0,
+        cancel,
+        cancel_notify,
+      )
+      .await
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn run_member_turn_with_failover_gen(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    member: EligibleMember,
+    msg_id: &str,
+    raw_content: &str,
+    stage_instr: Option<&str>,
+    hop_depth: i32,
+    auto_ch: Option<String>,
+    attachments: &[GroupChatAttachment],
+    run_gen: u64,
+    expected_msg_gen: u64,
+    cancel: &Arc<AtomicBool>,
+    cancel_notify: &Arc<Notify>,
+  ) -> Option<(EligibleMember, String)> {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     if let Some(reply) = self
-      .run_single_member_turn(app, group_id, &member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel, cancel_notify)
+      .run_single_member_turn(app, group_id, &member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, expected_msg_gen, cancel, cancel_notify)
       .await
     {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+        return None;
+      }
       let mut st = self.inner.lock().await;
       st.sticky_channel_account.insert(format!("{group_id}:{}", member.key.kind), member.key.clone());
       st.cooldown_until_ms.remove(&member.key.key_id());
       return Some((member, reply));
     }
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     {
@@ -5276,6 +5714,12 @@ impl AppManager {
     let ch = auto_ch?;
     let next_m = {
       let mut st = self.inner.lock().await;
+      if cancel.load(Ordering::SeqCst)
+        || st.group_run_gen.get(group_id).copied().unwrap_or(0) != run_gen
+        || st.message_turn_gen.get(msg_id).copied().unwrap_or(0) != expected_msg_gen
+      {
+        return None;
+      }
       let g = st.store.group_chats.iter().find(|g| g.id == group_id)?.clone();
       let eligible = Self::eligible_members_locked(&st, &g);
       let picked = Self::pick_auto_channel_locked(&st, &g, &ch, &eligible, &[member.key.clone()]).ok()?;
@@ -5293,9 +5737,12 @@ impl AppManager {
     };
     self.persist_and_emit(app).await;
     if let Some(reply2) = self
-      .run_single_member_turn(app, group_id, &next_m, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel, cancel_notify)
+      .run_single_member_turn(app, group_id, &next_m, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, expected_msg_gen, cancel, cancel_notify)
       .await
     {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+        return None;
+      }
       return Some((next_m, reply2));
     }
     None
@@ -5313,10 +5760,11 @@ impl AppManager {
     hop_depth: i32,
     attachments: &[GroupChatAttachment],
     run_gen: u64,
+    expected_msg_gen: u64,
     cancel: &Arc<AtomicBool>,
     cancel_notify: &Arc<Notify>,
   ) -> Option<String> {
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     let busy_key = member.key.key_id();
@@ -5328,7 +5776,7 @@ impl AppManager {
     }
     let mut acquired_active = false;
     loop {
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         break;
       }
       let acquired = {
@@ -5350,9 +5798,9 @@ impl AppManager {
       }
     }
 
-    let result = if acquired_active && !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    let result = if acquired_active && !self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       self
-        .execute_member_turn_inner(app, group_id, member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel, cancel_notify)
+        .execute_member_turn_inner(app, group_id, member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, expected_msg_gen, cancel, cancel_notify)
         .await
     } else {
       None
@@ -5387,10 +5835,11 @@ impl AppManager {
     hop_depth: i32,
     attachments: &[GroupChatAttachment],
     run_gen: u64,
+    expected_msg_gen: u64,
     cancel: &Arc<AtomicBool>,
     cancel_notify: &Arc<Notify>,
   ) -> Option<String> {
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     let (prompts, fp, sync_key, ext_agent, adapter_overrides) = {
@@ -5407,11 +5856,11 @@ impl AppManager {
       (prompts, fp, sync_key, ext, st.store.site_adapter_overrides.clone())
     };
 
-    self.update_msg(app, group_id, msg_id, Some("sending"), None, Some(None), false).await;
+    self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("sending"), None, Some(None), false).await;
 
     if member.key.kind == "api" || member.key.kind == "cli" {
       let Some(ext) = ext_agent else {
-        self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some("外部成员已被删除".into())), true).await;
+        self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), None, Some(Some("External member has been deleted".into())), true).await;
         return None;
       };
       let (tx_partial, mut rx_partial) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -5432,7 +5881,7 @@ impl AppManager {
           if last_sent.elapsed() >= Duration::from_millis(160) {
             last_sent = std::time::Instant::now();
             mgr_stream
-              .update_msg(&app_stream, &gid_stream, &mid_stream, Some("streaming"), Some(latest), None, false)
+              .update_msg_checked(&app_stream, &gid_stream, &mid_stream, expected_msg_gen, Some("streaming"), Some(latest), None, false)
               .await;
           }
         }
@@ -5453,25 +5902,25 @@ impl AppManager {
       drop(tx_partial);
       let _ = stream_emitter.await;
 
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         if !last_partial.trim().is_empty() {
-          self.update_msg(app, group_id, msg_id, Some("stopped"), Some(last_partial), Some(None), true).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("stopped"), Some(last_partial), Some(None), true).await;
         }
         return None;
       }
       match res {
         Ok(reply) => {
-          self.update_msg(app, group_id, msg_id, Some("done"), Some(reply.clone()), Some(None), true).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("done"), Some(reply.clone()), Some(None), true).await;
           return Some(reply);
         }
         Err(e) if e == "__CANCELLED__" => {
           if !last_partial.trim().is_empty() {
-            self.update_msg(app, group_id, msg_id, Some("stopped"), Some(last_partial), Some(None), true).await;
+            self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("stopped"), Some(last_partial), Some(None), true).await;
           }
           return None;
         }
         Err(e) => {
-          self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), None, Some(Some(e)), true).await;
           return None;
         }
       }
@@ -5480,8 +5929,8 @@ impl AppManager {
     let label = match self.ensure_account_view(app, &member.key.id, false).await {
       Ok(l) => l,
       Err(e) => {
-        if !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
-          self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
+        if !self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), None, Some(Some(e)), true).await;
         }
         return None;
       }
@@ -5490,7 +5939,7 @@ impl AppManager {
     let Some(wv) = app.get_webview(&label) else { return None };
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
     for _ in 0..40 {
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         return None;
       }
       if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
@@ -5498,13 +5947,13 @@ impl AppManager {
       }
       tokio::time::sleep(Duration::from_millis(350)).await;
     }
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
 
     let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
     tokio::time::sleep(Duration::from_millis(380)).await;
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
@@ -5532,6 +5981,7 @@ impl AppManager {
         false,
         &adapter.thread_url_patterns,
       )
+      .or_else(|| probe.get("url").and_then(|v| v.as_str()).map(String::from))
       .unwrap_or_else(|| wv.url().map(|u| u.to_string()).unwrap_or_default());
       if crate::group_thread::group_bound_thread_url_mismatch(&cur_url, Some(&existing_bound)) {
         let ret_js = muse_scripts::build_group_return_to_thread_js(&existing_bound);
@@ -5634,7 +6084,7 @@ impl AppManager {
 
     let mut send_obj = Value::Null;
     for attempt in 0..20 {
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         return None;
       }
       if let Some(v) = Self::eval_json(&wv, &send_js).await {
@@ -5648,21 +6098,21 @@ impl AppManager {
       tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     if send_obj.get("ok").and_then(|b| b.as_bool()) != Some(true) {
       let st = send_obj.get("status").and_then(|s| s.as_str()).unwrap_or("error");
       let final_st = if st == "needs_auth" || st == "logged_out" { "needs_auth" } else { "error" };
       let err = send_obj.get("error").and_then(|s| s.as_str()).unwrap_or("发送失败").to_string();
-      self.update_msg(app, group_id, msg_id, Some(final_st), None, Some(Some(err)), true).await;
+      self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some(final_st), None, Some(Some(err)), true).await;
       return None;
     }
 
     {
       self.inner.lock().await.group_context_synced.insert(sync_key, fp);
     }
-    self.update_msg(app, group_id, msg_id, Some("streaming"), Some(String::new()), Some(None), false).await;
+    self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("streaming"), Some(String::new()), Some(None), false).await;
 
     let mut last_real = String::new();
     let mut last_disp = String::new();
@@ -5675,9 +6125,9 @@ impl AppManager {
 
     for _ in 0..700 {
       tokio::time::sleep(Duration::from_millis(450)).await;
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         if !last_real.is_empty() {
-          self.update_msg(app, group_id, msg_id, Some("stopped"), Some(last_real), Some(None), true).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("stopped"), Some(last_real), Some(None), true).await;
         }
         return None;
       }
@@ -5689,7 +6139,7 @@ impl AppManager {
         expected_new_thread,
       );
       let Some(p) = Self::eval_json(&wv, &poll_js).await else { continue };
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         return None;
       }
       let state = p.get("state").and_then(|s| s.as_str()).unwrap_or("streaming");
@@ -5945,11 +6395,11 @@ impl AppManager {
           last_real = txt.clone();
           if txt != last_disp {
             last_disp = txt.clone();
-            self.update_msg(app, group_id, msg_id, Some("streaming"), Some(txt), None, false).await;
+            self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("streaming"), Some(txt), None, false).await;
           }
         } else if transient && last_real.is_empty() && !txt.is_empty() && txt != last_disp {
           last_disp = txt.clone();
-          self.update_msg(app, group_id, msg_id, Some("streaming"), Some(txt), None, false).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("streaming"), Some(txt), None, false).await;
         }
       } else if state == "done" {
         let final_txt = if !txt.is_empty() { txt } else { last_real };
@@ -5959,23 +6409,23 @@ impl AppManager {
           &prompts.combined_web_prompt,
           &final_txt,
         );
-        self.update_msg(app, group_id, msg_id, Some("done"), Some(final_txt.clone()), Some(None), true).await;
+        self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("done"), Some(final_txt.clone()), Some(None), true).await;
         return Some(final_txt);
       } else {
         let final_st = if state == "needs_auth" { "needs_auth" } else { "error" };
         let err = p.get("error").and_then(|s| s.as_str()).unwrap_or("回复异常").to_string();
-        self.update_msg(app, group_id, msg_id, Some(final_st), Some(last_real), Some(Some(err)), true).await;
+        self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some(final_st), Some(last_real), Some(Some(err)), true).await;
         return None;
       }
     }
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     if !last_real.is_empty() {
-      self.update_msg(app, group_id, msg_id, Some("done"), Some(last_real.clone()), Some(None), true).await;
+      self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("done"), Some(last_real.clone()), Some(None), true).await;
       return Some(last_real);
     }
-    self.update_msg(app, group_id, msg_id, Some("error"), Some(String::new()), Some(Some("等待回复超时".into())), true).await;
+    self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), Some(String::new()), Some(Some("Timed out waiting for a reply".into())), true).await;
     None
   }
 
@@ -6082,7 +6532,7 @@ impl AppManager {
       }
 
       "relay.getChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
         for _ in 0..24 {
           let ready = self.inner.lock().await.warm_pool.get(acc_id).map(|e| e.ready).unwrap_or(false);
@@ -6123,12 +6573,13 @@ impl AppManager {
           "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
           "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
         }))
       }
 
       "relay.loadEarlierChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
         let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
@@ -6152,14 +6603,20 @@ impl AppManager {
           "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
           "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
         }))
       }
 
       "relay.sendChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
-        if text.is_empty() {
+        let raw_atts: Vec<GroupChatAttachment> = params
+          .get("attachments")
+          .and_then(|v| serde_json::from_value(v.clone()).ok())
+          .unwrap_or_default();
+        let attachments = Self::validate_group_attachments(raw_atts);
+        if text.is_empty() && attachments.is_empty() {
           return Err("消息内容不能为空".into());
         }
         let label = self.ensure_account_view(app, acc_id, false).await?;
@@ -6169,7 +6626,8 @@ impl AppManager {
         let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
         let adapter = resolve_adapter_for_host(&overrides, &host);
         let job_id = format!("relay_{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, text, &[]);
+        let prompt_to_send = if text.is_empty() { "Please look at this image." } else { text };
+        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, prompt_to_send, &attachments);
         let mut ok_sent = false;
         let mut last_err = "发送失败，请确认账号已登录且页面加载完成".to_string();
         for attempt in 0..8 {
@@ -6201,7 +6659,7 @@ impl AppManager {
       }
 
       "relay.newChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
         if let Some(wv) = app.get_webview(&label) {
           let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
@@ -6210,7 +6668,7 @@ impl AppManager {
       }
 
       "relay.listThreads" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
         let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS)
@@ -6252,7 +6710,7 @@ impl AppManager {
       }
 
       "relay.listSpaces" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
         let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS)
@@ -6303,7 +6761,7 @@ impl AppManager {
       }
 
       "relay.openSpace" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let href = params.get("href").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
         let label_txt = params.get("label").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
@@ -6402,7 +6860,7 @@ impl AppManager {
       }
 
       "relay.interactSpace" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("refresh").to_lowercase();
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
@@ -6483,7 +6941,7 @@ impl AppManager {
       }
 
       "relay.selectThread" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let href = params.get("href").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
         let label_txt = params.get("label").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
@@ -6535,12 +6993,13 @@ impl AppManager {
           "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
           "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
         }))
       }
 
       "relay.navigateSection" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let section = params.get("section").and_then(|v| v.as_str()).unwrap_or("spaces").to_lowercase();
         let custom_url = params.get("url").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
         let click_label = params.get("clickLabel").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
@@ -6632,24 +7091,52 @@ impl AppManager {
       }
 
       "relay.approvePending" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
+        let decision = params
+          .get("decision")
+          .and_then(|v| v.as_str())
+          .map(|s| if s.eq_ignore_ascii_case("deny") { "deny" } else { "allow" })
+          .unwrap_or("allow");
+        let label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
+        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
+        let js = muse_scripts::build_relay_approve_pending_js(decision);
+        let obj = Self::eval_json(&wv, &js)
+          .await
+          .unwrap_or_else(|| json!({ "ok": true, "approved": false, "denied": false, "decision": decision }));
+        if obj.get("approved").and_then(|v| v.as_bool()) == Some(true) {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
+          self.emit_snapshot(app).await;
+        } else if obj.get("denied").and_then(|v| v.as_bool()) == Some(true) {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "idle".into());
+          self.emit_snapshot(app).await;
+        }
+        Ok(obj)
+      }
+
+      "relay.stopGeneration" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("Missing accountId")?;
         let label = self
           .inner
           .lock()
           .await
           .warm_pool
           .get(acc_id)
-          .map(|e| e.webview_label.clone())
-          .ok_or("该账号尚未预热")?;
-        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
-        let obj = Self::eval_json(&wv, muse_scripts::RELAY_APPROVE_PENDING_JS)
-          .await
-          .unwrap_or_else(|| json!({ "ok": true, "approved": false }));
-        if obj.get("approved").and_then(|v| v.as_bool()) == Some(true) {
-          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
-          self.emit_snapshot(app).await;
+          .map(|e| e.webview_label.clone());
+        if let Some(lbl) = label {
+          if let Some(wv) = app.get_webview(&lbl) {
+            let overrides = self.inner.lock().await.store.site_adapter_overrides.clone();
+            let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
+            let adapter = resolve_adapter_for_host(&overrides, &host);
+            let stop_js = muse_scripts::build_stop_group_webview_js(&adapter);
+            let _ = Self::eval_json(&wv, &stop_js).await;
+          }
         }
-        Ok(obj)
+        {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "idle".into());
+        }
+        self.emit_snapshot(app).await;
+        Ok(json!({ "stopped": true, "accountId": acc_id }))
       }
 
       "relay.switchBest" => {
@@ -6854,5 +7341,20 @@ mod tests {
     assert_eq!(g.thread_bindings.get("muse:safe-uuid-1").map(String::as_str), Some("https://muse.ai/t/1"));
     assert!(!g.thread_bindings.contains_key("muse:../bad-id"));
     assert_eq!(g.thread_bindings.get("api:ext-1").map(String::as_str), Some("https://muse.ai/t/2"));
+  }
+
+  #[test]
+  fn download_dir_path_validation_accepts_absolute_and_unc_only() {
+    assert!(AccountManager::is_valid_absolute_or_unc_download_path("D:\\Downloads"));
+    assert!(AccountManager::is_valid_absolute_or_unc_download_path("D:/MuseFiles/out"));
+    assert!(AccountManager::is_valid_absolute_or_unc_download_path("\\\\nas01\\share\\muse"));
+    assert!(AccountManager::is_valid_absolute_or_unc_download_path("\\\\192.168.1.10\\public"));
+    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("D:relative\\path"));
+    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("downloads\\muse"));
+    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("\\\\onlyserver"));
+    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("\\\\"));
+    assert!(AccountManager::validate_download_dir("   ").unwrap().is_empty());
+    assert!(AccountManager::validate_download_dir("D:\\bad\npath").is_err());
+    assert!(AccountManager::validate_download_dir("relative/dir").is_err());
   }
 }

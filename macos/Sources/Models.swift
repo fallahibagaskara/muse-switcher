@@ -137,6 +137,7 @@ struct AccountPageError: Codable, Equatable {
 struct AccountBotState: Codable, Equatable {
   var accountId: String
   var status: String // "idle" | "working" | "needs_auth"
+  var autoApproveCount: Int?
 }
 
 /// Live proxy state for one account, shown on its card and sub-bar so
@@ -391,6 +392,23 @@ struct GroupChatAttachment: Codable, Equatable {
   var mimeType: String
   var dataUrl: String
   var sizeBytes: Int?
+
+  init(id: String = UUID().uuidString, name: String, mimeType: String, dataUrl: String, sizeBytes: Int? = nil) {
+    self.id = id
+    self.name = name
+    self.mimeType = mimeType
+    self.dataUrl = dataUrl
+    self.sizeBytes = sizeBytes
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
+    name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "image.jpg"
+    mimeType = (try? c.decodeIfPresent(String.self, forKey: .mimeType)) ?? "image/jpeg"
+    dataUrl = (try? c.decodeIfPresent(String.self, forKey: .dataUrl)) ?? ""
+    sizeBytes = try? c.decodeIfPresent(Int.self, forKey: .sizeBytes)
+  }
 }
 
 struct GroupQuoteRef: Codable, Equatable {
@@ -643,6 +661,7 @@ struct AppSettings: Codable, Equatable {
   var desktopNotifications: Bool = true
   var silentSyncIntervalMins: Int
   var skillsWatchDir: String
+  var downloadDir: String = ""
   var webdav: WebDavConfig
   var autoCheckUpdates: Bool = true
   var relay: RelayConfig = RelayConfig()
@@ -650,7 +669,7 @@ struct AppSettings: Codable, Equatable {
   enum CodingKeys: String, CodingKey {
     case theme, minimizeToTray, globalShortcut, autoApprove, isolateSameProxyKeepAlive
     case sameProxyWarmLimit, pauseBackgroundConnections, desktopNotifications
-    case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates, relay
+    case silentSyncIntervalMins, skillsWatchDir, downloadDir, webdav, autoCheckUpdates, relay
   }
 
   init(
@@ -664,6 +683,7 @@ struct AppSettings: Codable, Equatable {
     desktopNotifications: Bool = true,
     silentSyncIntervalMins: Int,
     skillsWatchDir: String,
+    downloadDir: String = "",
     webdav: WebDavConfig,
     autoCheckUpdates: Bool = true,
     relay: RelayConfig = RelayConfig()
@@ -678,6 +698,7 @@ struct AppSettings: Codable, Equatable {
     self.desktopNotifications = desktopNotifications
     self.silentSyncIntervalMins = silentSyncIntervalMins
     self.skillsWatchDir = skillsWatchDir
+    self.downloadDir = downloadDir
     self.webdav = webdav
     self.autoCheckUpdates = autoCheckUpdates
     self.relay = relay
@@ -696,6 +717,7 @@ struct AppSettings: Codable, Equatable {
     desktopNotifications = try c.decodeIfPresent(Bool.self, forKey: .desktopNotifications) ?? true
     silentSyncIntervalMins = try c.decodeIfPresent(Int.self, forKey: .silentSyncIntervalMins) ?? 15
     skillsWatchDir = try c.decodeIfPresent(String.self, forKey: .skillsWatchDir) ?? ""
+    downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
     webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
     autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
     relay = try c.decodeIfPresent(RelayConfig.self, forKey: .relay) ?? RelayConfig()

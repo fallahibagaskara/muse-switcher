@@ -2797,6 +2797,7 @@ struct ProxySettingsView: View {
     @State private var isTesting = false
     @State private var showTutorial = false
     @State private var showRemoveConfirmation = false
+    @State private var duplicateNames: String? = nil
 
     init(account: MuseAccount) {
         self.account = account
@@ -2918,6 +2919,21 @@ struct ProxySettingsView: View {
                 ProxyTutorialView()
             }
             .confirmationDialog(
+                L("Share this proxy with another account?"),
+                isPresented: Binding(
+                    get: { duplicateNames != nil },
+                    set: { if !$0 { duplicateNames = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button(L("Share anyway")) {
+                    duplicateNames = nil
+                    performSave()
+                }
+                Button(L("Cancel"), role: .cancel) { duplicateNames = nil }
+            } message: {
+                Text(String(format: L("Account(s) %@ already use this proxy. Sharing one exit IP can link the accounts."), duplicateNames ?? ""))
+            }
+            .confirmationDialog(
                 L("Remove this account's proxy?"),
                 isPresented: $showRemoveConfirmation,
                 titleVisibility: .visible
@@ -2987,6 +3003,25 @@ struct ProxySettingsView: View {
     }
 
     private func save() {
+        let settings = validatedSettings(forTest: false)
+        if errorMessage != nil { return }
+        if let settings, settings.enabled {
+            let duplicates = store.accounts.filter { other in
+                other.id != account.id && other.proxy?.enabled == true
+                    && other.proxy?.type == settings.type
+                    && other.proxy?.host.lowercased() == settings.host.lowercased()
+                    && other.proxy?.port == settings.port
+                    && (other.proxy?.username ?? "") == (settings.username ?? "")
+            }
+            if !duplicates.isEmpty {
+                duplicateNames = duplicates.map(\.name).joined(separator: ", ")
+                return
+            }
+        }
+        performSave()
+    }
+
+    private func performSave() {
         let settings = validatedSettings(forTest: false)
         if errorMessage != nil { return }
         let saved = store.updateProxy(

@@ -321,6 +321,22 @@ func L(_ en: String) -> String {
 
 enum AppLocalization {
     static let indonesian: [String: String] = [
+        "Search messages": "Cari pesan",
+        "Compare view": "Tampilan banding",
+        "Compare view — replies side by side": "Tampilan banding — balasan berdampingan",
+        "Swipe sideways to see every reply. Tap Adopt to make one the shared baseline for the next round.": "Geser menyamping untuk melihat semua balasan. Ketuk Adopsi untuk menjadikannya baseline bersama ronde berikutnya.",
+        "No member replies yet. Send a question and replies will appear side by side here.": "Belum ada balasan anggota. Kirim pertanyaan dan balasan akan tampil berdampingan di sini.",
+        "No replies match the search. Clear the search to see replies side by side.": "Tidak ada balasan yang cocok dengan pencarian. Hapus pencarian untuk melihat balasan berdampingan.",
+        "Waiting for member replies…": "Menunggu balasan anggota…",
+        "List view": "Tampilan daftar",
+        "Export as Markdown": "Ekspor sebagai Markdown",
+        "Export failed": "Ekspor gagal",
+        "Adopt": "Adopsi",
+        "Adopted": "Teradopsi",
+        "Adopted baseline": "Baseline teradopsi",
+        "Share this proxy with another account?": "Bagikan proxy ini dengan akun lain?",
+        "Share anyway": "Tetap bagikan",
+        "Account(s) %@ already use this proxy. Sharing one exit IP can link the accounts.": "Akun %@ sudah memakai proxy ini. Berbagi satu IP keluar bisa mengaitkan akun-akun itu.",
         "Commander": "Komandan",
         "Stopped": "Dihentikan",
         "Quote": "Kutip",

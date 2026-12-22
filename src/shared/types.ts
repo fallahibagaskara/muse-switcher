@@ -99,6 +99,7 @@ export interface AccountPageError {
 export interface AccountBotState {
   accountId: string;
   status: "idle" | "working" | "needs_auth";
+  autoApproveCount?: number;
 }
 
 /** Live per-account proxy state (card + sub-bar badge). `label` is
@@ -389,6 +390,7 @@ export interface AppSettings {
   desktopNotifications?: boolean;
   silentSyncIntervalMins: number;
   skillsWatchDir: string;
+  downloadDir?: string;
   webdav: WebDavConfig;
   autoCheckUpdates?: boolean;
   relay?: RelayConfig;

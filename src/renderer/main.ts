@@ -13,20 +13,35 @@ import {
   type GroupTemplateLang,
 } from "../shared/group-templates";
 import {
+  buildCompactHistorySummary,
+  exportGroupChatToMarkdown,
+  extractPromptsFromGroupReply,
+  filterGroupMessagesByQuery,
   filterValidMembers,
+  groupMessagesIntoTurns,
   isSharePreviewCommitValid,
   mergeCompressedAttachment,
+  pickRerouteMuseAccount,
   promoteOrderedMember,
   toggleOrderedMember,
 } from "../shared/group-ui-helpers";
 import { evaluateAccountQuota, formatRemainingExpiry } from "../shared/quota";
 import { aggregateUsageLedger, formatCompactTokens } from "../shared/usage";
+import {
+  buildQuotaHoverTooltip,
+  buildRedactedDiagnostics,
+  formatProxyCheckBadge,
+  type DiagnosticsErrorEntry,
+  type ProxyCheckCacheEntry,
+} from "../shared/diagnostics";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
+  AccountBotState,
   AppSection,
   DownloadItemRecord,
   ExternalAgentKind,
   GroupChatAttachment,
+  GroupChatMessage,
   GroupChatRecord,
   GroupQuoteRef,
   GroupSharedSkill,
@@ -285,6 +300,14 @@ const groupAttachmentEpochByGroup = new Map<string, number>();
 const groupCompressingCountByGroup = new Map<string, number>();
 const groupQuoteByGroup = new Map<string, GroupQuoteRef>();
 const groupRoundsByGroup = new Map<string, number>();
+let groupCompareView = (() => {
+  try { return localStorage.getItem("muse_group_compare_view") === "1"; } catch { return false; }
+})();
+let groupSearchQuery = "";
+let groupSearchComposing = false;
+const adoptedGroupMsgIds = new Set<string>();
+const pendingGroupMsgActions = new Set<string>();
+const compactingGroupIds = new Set<string>();
 
 function getGroupAttachments(groupId: string): GroupChatAttachment[] {
   return groupAttachmentsByGroup.get(groupId) || [];
@@ -504,6 +527,7 @@ type ModalState =
       cookieText: string;
       proxyTestMsg: string;
       autoApproveMode: AutoApproveMode;
+      pendingProxyCheck?: ProxyCheckCacheEntry | null;
     }
   | {
       kind: "quick_prompts";
@@ -882,6 +906,47 @@ async function toggleSidebar(): Promise<void> {
   render();
 }
 
+const PROXY_CHECKS_STORAGE_KEY = "muse_proxy_checks_v1";
+const recentRuntimeErrors: DiagnosticsErrorEntry[] = [];
+type VideoCooldownMap = Record<string, { untilMs: number; reason?: string; markedAtMs?: number }>;
+function loadVideoCooldowns(): VideoCooldownMap { return {}; }
+
+function recordRuntimeError(source: string, message: string): void {
+  recentRuntimeErrors.push({ atMs: Date.now(), source, message: String(message || "").slice(0, 500) });
+  if (recentRuntimeErrors.length > 25) recentRuntimeErrors.splice(0, recentRuntimeErrors.length - 25);
+}
+
+window.addEventListener("error", (ev) => {
+  if (ev?.message) recordRuntimeError("window.error", ev.message);
+});
+window.addEventListener("unhandledrejection", (ev) => {
+  const reason = ev?.reason;
+  const msg = reason instanceof Error ? reason.message : String(reason || "Unhandled rejection");
+  recordRuntimeError("unhandledrejection", msg);
+});
+
+function loadProxyChecks(): Record<string, ProxyCheckCacheEntry> {
+  try {
+    const raw = localStorage.getItem(PROXY_CHECKS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, ProxyCheckCacheEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveProxyCheckForAccount(accountId: string, entry: ProxyCheckCacheEntry | null): void {
+  try {
+    const map = loadProxyChecks();
+    if (entry) map[accountId] = entry;
+    else delete map[accountId];
+    localStorage.setItem(PROXY_CHECKS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 async function runAction<T>(fn: () => Promise<T>, successMsg?: string): Promise<T | null> {
   try {
     const res = await fn();
@@ -889,7 +954,9 @@ async function runAction<T>(fn: () => Promise<T>, successMsg?: string): Promise<
     return res;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    showToast(msg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ""), true);
+    const cleanMsg = msg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "");
+    recordRuntimeError("action", cleanMsg);
+    showToast(cleanMsg, true);
     return null;
   }
 }
@@ -1141,6 +1208,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ? "ok"
             : "warn";
   const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
+  const isEnUi = resolveLang(languagePref) === "en-US";
+  const quotaHoverTip = buildQuotaHoverTooltip(acc, isEnUi);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const grad = avatarGradientFor(acc.id || acc.alias);
 
@@ -1152,7 +1221,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     const extraPct = typeof d.extraUsedPercent === "number" ? d.extraUsedPercent : null;
     const extraFillCls = extraPct !== null ? (extraPct >= 95 ? "danger" : extraPct >= 80 ? "warn" : "") : "";
     quotaHtml = `
-      <div class="quota-box">
+      <div class="quota-box"${quotaHoverTip ? ` title="${esc(quotaHoverTip)}"` : ""}>
         <div class="quota-row">
           <span class="quota-label">${esc(d.planLabel)}</span>
           <strong class="quota-val">${esc(d.planValue)}</strong>
@@ -1268,7 +1337,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ${
               needsAuth
                 ? `<div class="compact-auth-hint">Awaiting confirmation / approval · Click to handle</div>`
-                : `<div class="compact-quota-row">
+                : `<div class="compact-quota-row"${quotaHoverTip ? ` title="${esc(quotaHoverTip)}"` : ""}>
                     ${
                       isSyncing && compactBarPct === null
                         ? `<div class="quota-bar compact"><div class="quota-fill syncing" style="width:45%"></div></div>`
@@ -1317,6 +1386,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       <div class="acc-meta-row acc-badge-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">Not signed in</span>`}
         ${proxyBadgeHtml(acc)}
+        ${(() => { if (!acc.proxyUrl) return ""; const cached = loadProxyChecks()[acc.id]; if (cached && cached.proxyKey === normalizeProxyInput(acc.proxyUrl) && (cached.exitIp || cached.ok)) { const info = formatProxyCheckBadge(cached, isEnUi); return `<span class="badge ${info.stale ? "muted proxy-check-badge stale" : "ok proxy-check-badge"}" title="${esc(info.title)}">${esc(info.label)}</span>`; } return ""; })()}
         ${autoApproveModeOf(acc) !== "off" ? `<span class="badge warn" title="Auto-approve ${autoApproveModeOf(acc) === "full" ? "FULL: every standard one-time Allow card is clicked automatically" : "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual"}">Auto-approve: ${autoApproveModeOf(acc) === "full" ? "FULL" : "Filtered"}</span>` : ""}
         ${botState === "working" ? `<span class="badge">Working</span>` : botState === "needs_auth" ? `<span class="badge warn">Awaiting authorization</span>` : isWarm ? `<span class="badge ok">Online</span>` : ""}
         ${isSyncing ? `<span class="badge muted">Syncing…</span>` : ""}
@@ -1858,6 +1928,146 @@ function renderGroupStage(): string {
   const pendingAttachments = getGroupAttachments(g.id);
   const activeQuote = groupQuoteByGroup.get(g.id) || null;
   const activeRounds = getGroupRounds(g.id);
+  const botStateMap = new Map<string, AccountBotState>();
+  for (const bs of snapshot.accountBotStates || []) {
+    botStateMap.set(bs.accountId, bs);
+  }
+  const filteredMsgs = filterGroupMessagesByQuery(g.messages, groupSearchQuery);
+  const searchActive = groupSearchQuery.trim().length > 0;
+  const searchQueryEsc = esc(groupSearchQuery.trim());
+
+  const renderMsgCard = (msg: GroupChatMessage, inCompare = false): string => {
+    const statusText =
+      msg.status === "queued"
+        ? bi("排队中…", "Queued…")
+        : msg.status === "sending"
+          ? bi("发送中…", "Sending…")
+          : msg.status === "streaming"
+            ? bi("生成中…", "Streaming…")
+            : msg.status === "stopped"
+              ? bi("已停止", "Stopped")
+              : msg.status === "needs_auth"
+                ? bi("待授权", "Needs Auth")
+                : msg.status === "error"
+                  ? bi("失败", "Error")
+                  : "";
+    const statusBadgeCls =
+      msg.status === "error" || msg.status === "needs_auth"
+        ? "danger"
+        : msg.status === "stopped"
+          ? "muted"
+          : "warn";
+    const isMuseSender = msg.role === "assistant" && msg.sender?.kind === "muse";
+    const museAccId = isMuseSender ? msg.sender!.id : null;
+    const bs = museAccId ? botStateMap.get(museAccId) : undefined;
+    const isPending = msg.status === "queued" || msg.status === "sending" || msg.status === "streaming";
+    const needsAuthLive = Boolean(museAccId && (msg.status === "needs_auth" || (isPending && bs?.status === "needs_auth")));
+    const approveCount = isPending ? Number(bs?.autoApproveCount || 0) : 0;
+    const liveWorking = Boolean(museAccId && msg.status === "streaming" && bs?.status === "working");
+    const isAdopted = adoptedGroupMsgIds.has(msg.id);
+    const hasOtherSignedIn = Boolean(
+      museAccId && snapshot!.accounts.some((a) => a.id !== museAccId && a.authState !== "logged_out")
+    );
+    const canReroute = Boolean(
+      museAccId &&
+      hasOtherSignedIn &&
+      (msg.status === "error" || msg.status === "needs_auth" || msg.status === "stopped" || msg.status === "queued" || msg.status === "sending" || msg.status === "streaming")
+    );
+
+    const quoteHtml = msg.quote
+      ? `<div class="msg-quote-ref">
+           <span class="msg-quote-who">${ICO.quote} ${bi("引用", "Replying to")} ${esc(msg.quote.senderName)}</span>
+           <span class="msg-quote-snip">${esc(msg.quote.snippet)}</span>
+         </div>`
+      : "";
+    const attsHtml =
+      Array.isArray(msg.attachments) && msg.attachments.length > 0
+        ? `<div class="msg-att-row">
+            ${msg.attachments
+              .map((att, idx) =>
+                /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(att.dataUrl)
+                  ? `<button class="msg-att-thumb" data-preview-img-msg="${esc(msg.id)}" data-preview-img-idx="${idx}" title="${esc(att.name)}">
+                       <img src="${esc(att.dataUrl)}" alt="${esc(att.name)}" />
+                     </button>`
+                  : ""
+              )
+              .join("")}
+           </div>`
+        : "";
+    const bodyHtml =
+      msg.role === "assistant"
+        ? msg.content
+          ? `<div class="msg-body rich" data-no-i18n="1">${renderGroupRichMarkdown(msg.content, darkNow)}</div>`
+          : `<div class="msg-body">${esc(msg.status === "streaming" ? bi("正在等待回复…", "Waiting for reply…") : msg.status === "stopped" ? bi("已手动停止生成", "Generation stopped") : "")}</div>`
+        : msg.content
+          ? `<div class="msg-body" data-no-i18n="1">${esc(msg.content)}</div>`
+          : "";
+    return `
+      <div class="msg-card ${msg.role}${inCompare ? " compare-item" : ""}${isAdopted ? " adopted" : ""}">
+        <div class="msg-head">
+          <span>${esc(msg.senderName)}</span>
+          ${msg.stageLabel ? `<span class="badge">${esc(msg.stageLabel)}</span>` : ""}
+          ${msg.autoRoutedChannel ? `<span class="badge ok">${bi("自动选号", "Auto")}:${esc(msg.autoRoutedChannel)}</span>` : ""}
+          ${isAdopted ? `<span class="badge ok">★ ${bi("已采纳", "Adopted")}</span>` : ""}
+          ${statusText ? `<span class="badge ${statusBadgeCls}">${statusText}</span>` : ""}
+          ${liveWorking ? `<span class="badge warn"><span class="live-dot"></span> ${bi("思考/执行中", "Working")}</span>` : ""}
+          ${approveCount > 0 ? `<span class="badge ok">✓ ${bi(`自动审批 ${approveCount} 次`, `Auto-approved ${approveCount}x`)}</span>` : ""}
+          ${
+            needsAuthLive && museAccId
+              ? `<button class="badge danger clickable" data-jump-auth-acc="${esc(museAccId)}" title="${bi("点击前往该账号页面处理授权确认", "Jump to account WebView to approve")}">⚠️ ${bi("待手动确认 · 去处理", "Needs Approval · Open")}</button>`
+              : ""
+          }
+        </div>
+        ${quoteHtml}
+        ${bodyHtml}
+        ${attsHtml}
+        ${msg.error ? `<div class="msg-err">${esc(msg.error)}</div>` : ""}
+        ${
+          msg.role === "assistant"
+            ? `<div class="msg-foot">
+                ${msg.content ? `<button class="btn xs adopt-btn" data-adopt-msg="${esc(msg.id)}" title="${bi("采纳为下一轮共享基准上下文", "Adopt as baseline context for next round")}">★ ${bi(isAdopted ? "已采纳" : "采纳", isAdopted ? "Adopted" : "Adopt")}</button>` : ""}
+                ${msg.content ? `<button class="btn xs ghost" data-quote-msg="${esc(msg.id)}">${ICO.quote} ${bi("引用追问", "Quote")}</button>` : ""}
+                ${msg.content ? `<button class="btn xs ghost" data-pin-msg="${esc(msg.id)}">${ICO.pin} ${bi("沉淀", "Pin")}</button>` : ""}
+                ${museAccId ? `<button class="btn xs ghost" data-open-dm-msg="${esc(museAccId)}" title="${bi("跳转到该号单聊窗口继续操作或下载产物", "Switch to this account's single chat")}">↪ ${bi("转入单聊", "Open Chat")}</button>` : ""}
+                ${isPending ? `<button class="btn xs ghost" data-skip-msg="${esc(msg.id)}" title="${bi("跳过该成员，不阻塞整轮", "Skip this member without stopping the room")}">${bi("跳过", "Skip")}</button>` : ""}
+                ${canReroute ? `<button class="btn xs" data-reroute-msg="${esc(msg.id)}" title="${bi("自动切换到另一可用 Muse 号补发", "Reroute to another healthy Muse account")}">${ICO.zap} ${bi("换号补发", "Reroute")}</button>` : ""}
+                ${
+                  msg.status === "error" || msg.status === "needs_auth" || msg.status === "stopped"
+                    ? `<button class="btn xs" data-retry-msg="${esc(msg.id)}">${ICO.refresh} ${bi("重试", "Retry")}</button>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+  };
+
+  const emptyCompareHtml = `
+        <div class="compare-empty">
+          <strong>${bi("对比视图", "Compare view")}</strong>
+          <span>${searchActive ? bi("没有匹配搜索的回复，清空搜索即可看到并排回复。", "No replies match the search. Clear the search to see replies side by side.") : bi("这一轮还没有成员回复。发送问题后，回复会并排显示在这里。", "No member replies in this round yet. Send a question and replies will appear side by side here.")}</span>
+        </div>`;
+  const compareHtml = (() => {
+    const turns = groupMessagesIntoTurns(filteredMsgs).filter(
+      (turn) => turn.userMessage || turn.replies.length > 0
+    );
+    const hasReplies = turns.some((turn) => turn.replies.length > 0);
+    if (!hasReplies) return emptyCompareHtml;
+    const banner = `
+        <div class="compare-banner">
+          <strong>${bi("对比视图 — 回复并排显示", "Compare view — replies side by side")}</strong>
+          <span>${bi("点 ★ 采纳，把该回复设为下一轮共享基准。", "Tap ★ Adopt to make a reply the shared baseline for the next round.")}</span>
+        </div>`;
+    return banner + turns.map((turn) => {
+      const cols = Math.max(1, Math.min(turn.replies.length, 3));
+      const userHtml = turn.userMessage ? renderMsgCard(turn.userMessage) : "";
+      const repliesHtml = turn.replies.length
+        ? `<div class="compare-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${turn.replies.map((msg) => renderMsgCard(msg, true)).join("")}</div>`
+        : `<div class="compare-empty"><span>${bi("等待成员回复…", "Waiting for member replies…")}</span></div>`;
+      return `<section class="compare-turn">${userHtml}${repliesHtml}</section>`;
+    }).join("");
+  })();
 
   const messagesHtml =
     g.messages.length === 0
@@ -1879,85 +2089,11 @@ function renderGroupStage(): string {
           </div>
         </div>
       `
-      : g.messages
-          .map((msg) => {
-            const statusText =
-              msg.status === "queued"
-                ? bi("排队中…", "Queued…")
-                : msg.status === "sending"
-                  ? bi("发送中…", "Sending…")
-                  : msg.status === "streaming"
-                    ? bi("生成中…", "Streaming…")
-                    : msg.status === "stopped"
-                      ? bi("已停止", "Stopped")
-                      : msg.status === "needs_auth"
-                        ? bi("待授权", "Needs Auth")
-                        : msg.status === "error"
-                          ? bi("失败", "Error")
-                          : "";
-            const statusBadgeCls =
-              msg.status === "error" || msg.status === "needs_auth"
-                ? "danger"
-                : msg.status === "stopped"
-                  ? "muted"
-                  : "warn";
-            const quoteHtml = msg.quote
-              ? `<div class="msg-quote-ref">
-                   <span class="msg-quote-who">${ICO.quote} ${bi("引用", "Replying to")} ${esc(msg.quote.senderName)}</span>
-                   <span class="msg-quote-snip">${esc(msg.quote.snippet)}</span>
-                 </div>`
-              : "";
-            const attsHtml =
-              Array.isArray(msg.attachments) && msg.attachments.length > 0
-                ? `<div class="msg-att-row">
-                    ${msg.attachments
-                      .map((att, idx) =>
-                        /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(att.dataUrl)
-                          ? `<button class="msg-att-thumb" data-preview-img-msg="${esc(msg.id)}" data-preview-img-idx="${idx}" title="${esc(att.name)}">
-                               <img src="${esc(att.dataUrl)}" alt="${esc(att.name)}" />
-                             </button>`
-                          : ""
-                      )
-                      .join("")}
-                   </div>`
-                : "";
-            const bodyHtml =
-              msg.role === "assistant"
-                ? msg.content
-                  ? `<div class="msg-body rich">${renderGroupRichMarkdown(msg.content, darkNow)}</div>`
-                  : `<div class="msg-body">${esc(msg.status === "streaming" ? bi("正在等待回复…", "Waiting for reply…") : msg.status === "stopped" ? bi("已手动停止生成", "Generation stopped") : "")}</div>`
-                : msg.content
-                  ? `<div class="msg-body">${esc(msg.content)}</div>`
-                  : "";
-            return `
-              <div class="msg-card ${msg.role}">
-                <div class="msg-head">
-                  <span>${esc(msg.senderName)}</span>
-                  ${msg.stageLabel ? `<span class="badge">${esc(msg.stageLabel)}</span>` : ""}
-                  ${msg.autoRoutedChannel ? `<span class="badge ok">${bi("自动选号", "Auto")}:${esc(msg.autoRoutedChannel)}</span>` : ""}
-                  ${statusText ? `<span class="badge ${statusBadgeCls}">${statusText}</span>` : ""}
-                </div>
-                ${quoteHtml}
-                ${bodyHtml}
-                ${attsHtml}
-                ${msg.error ? `<div class="msg-err">${esc(msg.error)}</div>` : ""}
-                ${
-                  msg.role === "assistant"
-                    ? `<div class="msg-foot">
-                        ${msg.content ? `<button class="btn xs ghost" data-quote-msg="${esc(msg.id)}">${ICO.quote} ${bi("引用追问", "Quote")}</button>` : ""}
-                        ${msg.content ? `<button class="btn xs ghost" data-pin-msg="${esc(msg.id)}">${ICO.pin} ${bi("沉淀上下文", "Pin")}</button>` : ""}
-                        ${
-                          msg.status === "error" || msg.status === "needs_auth" || msg.status === "stopped"
-                            ? `<button class="btn xs" data-retry-msg="${esc(msg.id)}">${ICO.refresh} ${bi("重试", "Retry")}</button>`
-                            : ""
-                        }
-                      </div>`
-                    : ""
-                }
-              </div>
-            `;
-          })
-          .join("");
+      : groupCompareView
+        ? compareHtml
+        : filteredMsgs.length === 0
+          ? emptyCompareHtml
+          : filteredMsgs.map((msg) => renderMsgCard(msg)).join("");
 
   return `
     <main class="stage">
@@ -1973,11 +2109,18 @@ function renderGroupStage(): string {
           }
           ${
             g.messages.length > 0
-              ? `<button class="btn sm" id="btn-group-share-img" title="${bi(`一键生成高清分享长图 (${modKeyLabel()}⇧S)`, `Export shareable long image (${modKeyLabel()}Shift+S)`)}">${ICO.share} ${bi("分享长图", "Share PNG")}</button>`
+              ? `<button class="btn sm ${groupCompareView ? "primary" : ""}" id="btn-group-compare-view" title="${bi("切换同轮多号并排对比视图", "Toggle side-by-side compare view")}">${bi(groupCompareView ? "列表视图" : "对比视图", groupCompareView ? "List View" : "Compare")}</button>
+                 <button class="btn sm" id="btn-group-export-md" title="${bi("复制并导出完整群聊 Markdown", "Copy & export full chat as Markdown")}">${bi("导出 MD", "Export MD")}</button>
+                 <button class="btn sm" id="btn-group-share-img" title="${bi(`一键生成高清分享长图 (${modKeyLabel()}⇧S)`, `Export shareable long image (${modKeyLabel()}Shift+S)`)}">${ICO.share} ${bi("长图", "PNG")}</button>`
               : ""
           }
           <button class="btn sm" id="btn-group-knowledge">${ICO.book} ${bi("知识与技能", "Knowledge")} (${g.sharedSkills.filter((s) => s.enabled).length})</button>
-          <button class="btn sm" id="btn-group-pin-round">${ICO.pin} ${bi("沉淀本轮", "Pin Round")}</button>
+          <button class="btn sm" id="btn-group-pin-round">${ICO.pin} ${bi("沉淀本轮", "Pin")}</button>
+          ${
+            g.messages.length >= 2
+              ? `<button class="btn sm" id="btn-group-compact" title="${bi("把当前所有历史压缩进共享背景并清空旧消息，防上下文过长", "Compact history into Shared Context and clear old feed")}">${bi("压缩历史", "Compact")}</button>`
+              : ""
+          }
           <button class="btn sm" id="btn-group-new-topic">${ICO.sparkles} ${bi("新话题", "New Topic")}</button>
         </div>
 
@@ -2014,6 +2157,13 @@ function renderGroupStage(): string {
             }
           </span>
           <div class="spacer"></div>
+          ${
+            g.messages.length > 0
+              ? `<div class="group-search-box">
+                   <input class="group-search-input" id="group-search-input" type="search" value="${searchQueryEsc}" placeholder="${bi("搜群聊…", "Search chat…")}" />
+                 </div>`
+              : ""
+          }
           <button class="btn xs ${groupIsolateMemory ? "primary" : ""}" id="btn-toggle-group-isolate" title="${t("groupIsolateMemTip", languagePref)}">
             ${ICO.shield} ${t("groupIsolateMem", languagePref)}
           </button>
@@ -2646,6 +2796,18 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
+                <strong>${bi("下载保存目录", "Download Folder")}</strong>
+                <small>${bi("留空则使用系统默认「下载」目录；支持自定义绝对路径（Windows 亦支持 UNC 路径）。", "Leave blank to use system Downloads; supports absolute paths (and UNC paths on Windows).")}</small>
+                <div class="field-row" style="margin-top:8px;gap:6px">
+                  <input id="set-download-dir" class="input mono" style="flex:1;min-width:220px" value="${esc(st.downloadDir || "")}" placeholder="${esc(bi("默认系统下载目录", "System Downloads folder"))}" />
+                  ${api.pickDownloadDir ? `<button class="btn sm" id="btn-pick-download-dir">${bi("选择目录", "Browse")}</button>` : ""}
+                  <button class="btn sm primary" id="btn-save-download-dir">${bi("保存", "Save")}</button>
+                  ${st.downloadDir ? `<button class="btn sm ghost" id="btn-reset-download-dir">${bi("恢复默认", "Reset")}</button>` : ""}
+                </div>
+              </div>
+            </div>
+            <div class="toggle-row">
+              <div>
                 <strong>${t("settingsPinTitle", languagePref)}</strong>
                 <small>${t("settingsPinDesc", languagePref)}</small>
               </div>
@@ -2676,6 +2838,8 @@ function renderSettingsStage(): string {
               <div class="field-row">
                 <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.github} Star</button>
                 <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} File an issue</button>
+                <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} ${bi("提 Issue", "Issue")}</button>
+                <button class="btn sm" id="btn-export-diagnostics" title="${bi("导出脱敏后的版本、缩放、代理结构与近期错误，便于提 Issue 排障", "Export redacted version, scaling, proxy shapes (no credentials), and recent errors")}">${ICO.download} ${bi("导出脱敏诊断", "Export Diagnostics")}</button>
               </div>
             </div>
           </div>
@@ -4340,7 +4504,121 @@ function bindGroupFeedEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-retry-msg]").forEach((el) => {
     el.onclick = () => {
       const g = getActiveGroup();
-      if (g) void runAction(() => api.retryGroupMessage(g.id, el.dataset.retryMsg!));
+      const mid = el.dataset.retryMsg;
+      if (!g || !mid || pendingGroupMsgActions.has(mid)) return;
+      pendingGroupMsgActions.add(mid);
+      void runAction(async () => {
+        try {
+          await api.retryGroupMessage(g.id, mid);
+        } finally {
+          pendingGroupMsgActions.delete(mid);
+        }
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-adopt-msg]").forEach((el) => {
+    el.onclick = () => {
+      const g = getActiveGroup();
+      const msg = g?.messages.find((m) => m.id === el.dataset.adoptMsg);
+      if (!g || !msg || !msg.content) return;
+      if (adoptedGroupMsgIds.has(msg.id)) {
+        showToast(bi("该回复已采纳为基准上下文", "Already adopted as baseline context"));
+        return;
+      }
+      if (pendingGroupMsgActions.has(`adopt:${msg.id}`)) return;
+      pendingGroupMsgActions.add(`adopt:${msg.id}`);
+      void runAction(async () => {
+        try {
+          await api.appendGroupSharedContext(
+            g.id,
+            `[已采纳基准 · ${msg.senderName}] ${msg.content.slice(0, 1200)}`
+          );
+          adoptedGroupMsgIds.add(msg.id);
+          lastRenderedShellHtml = "";
+          render();
+          showToast(bi(`已采纳「${msg.senderName}」的回复为下一轮基准`, `Adopted "${msg.senderName}" as next-round baseline`));
+        } finally {
+          pendingGroupMsgActions.delete(`adopt:${msg.id}`);
+        }
+      });
+    };
+  });
+
+
+  document.querySelectorAll<HTMLElement>("[data-open-dm-msg], [data-jump-auth-acc]").forEach((el) => {
+    el.onclick = () => {
+      const accId = el.dataset.openDmMsg || el.dataset.jumpAuthAcc;
+      if (!accId) return;
+      void runAction(async () => {
+        await api.setSection("accounts");
+        await api.selectAccount(accId);
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-skip-msg]").forEach((el) => {
+    el.onclick = () => {
+      const g = getActiveGroup();
+      const mid = el.dataset.skipMsg;
+      if (!g || !mid || pendingGroupMsgActions.has(mid)) return;
+      pendingGroupMsgActions.add(mid);
+      void runAction(async () => {
+        try {
+          await api.skipGroupMessage(g.id, mid);
+          showToast(bi("已跳过该成员", "Skipped member"));
+        } finally {
+          pendingGroupMsgActions.delete(mid);
+        }
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-reroute-msg]").forEach((el) => {
+    el.onclick = () => {
+      const g = getActiveGroup();
+      const mid = el.dataset.rerouteMsg;
+      const msg = g?.messages.find((m) => m.id === mid);
+      if (!g || !mid || !msg || !snapshot || pendingGroupMsgActions.has(mid)) return;
+      const busyIds = new Set<string>();
+      for (const bs of snapshot.accountBotStates || []) {
+        if (bs.status === "working" || bs.status === "needs_auth") busyIds.add(bs.accountId);
+      }
+      for (const grp of snapshot.groupChats) {
+        for (const m of grp.messages) {
+          if (m.sender?.kind === "muse" && (m.status === "queued" || m.status === "sending" || m.status === "streaming")) {
+            busyIds.add(m.sender.id);
+          }
+        }
+      }
+      const preferredMemberIds = new Set(
+        g.members.filter((m) => m.kind === "muse").map((m) => m.id)
+      );
+      const rawVideoCds = loadVideoCooldowns();
+      const videoCooldownUntilMs: Record<string, number> = {};
+      for (const [accId, entry] of Object.entries(rawVideoCds)) {
+        if (entry && typeof entry.untilMs === "number") videoCooldownUntilMs[accId] = entry.untilMs;
+      }
+      const alt = pickRerouteMuseAccount({
+        accounts: snapshot.accounts,
+        currentAccountId: msg.sender?.kind === "muse" ? msg.sender.id : null,
+        videoCooldownUntilMs,
+        busyAccountIds: busyIds,
+        preferredMemberIds,
+      });
+      if (!alt) {
+        showToast(bi("暂无其他有额度的可用 Muse 账号", "No other healthy Muse account available"), true);
+        return;
+      }
+      pendingGroupMsgActions.add(mid);
+      void runAction(async () => {
+        try {
+          await api.rerouteGroupMessage(g.id, mid, alt.id);
+          showToast(bi(`已换号为「${alt.alias}」补发`, `Rerouted to "${alt.alias}"`));
+        } finally {
+          pendingGroupMsgActions.delete(mid);
+        }
+      });
     };
   });
 }
@@ -4973,6 +5251,7 @@ function bindEvents(): void {
     el.onclick = () => {
       selectedGroupTargets = [];
       selectedAutoChannels = [];
+      groupSearchQuery = "";
       void runAction(() => api.selectGroupChat(el.dataset.selectGroup!));
     };
   });
@@ -4995,6 +5274,7 @@ function bindEvents(): void {
       if (!confirm(bi("确定删除该群聊？", "Delete this group chat?"))) return;
       const gid = el.dataset.deleteGroup!;
       groupDraftByGroup.delete(gid);
+      if (snapshot?.activeGroupId === gid) groupSearchQuery = "";
       groupDraftVersionByGroup.delete(gid);
       bumpGroupAttachmentEpoch(gid);
       groupAttachmentsByGroup.delete(gid);
@@ -5026,6 +5306,126 @@ function bindEvents(): void {
     const g = getActiveGroup();
     if (g) void runAction(() => api.pinLatestRoundConclusion(g.id));
   });
+
+  document.getElementById("btn-group-compare-view")?.addEventListener("click", () => {
+    groupCompareView = !groupCompareView;
+    try { localStorage.setItem("muse_group_compare_view", groupCompareView ? "1" : "0"); } catch {}
+    lastRenderedShellHtml = "";
+    render();
+  });
+
+  document.getElementById("btn-group-export-md")?.addEventListener("click", () => {
+    const g = getActiveGroup();
+    if (!g) return;
+    const md = exportGroupChatToMarkdown(g, { redact: true });
+    const safeName = `${(g.name || "group-chat").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 48)}.md`;
+    void (async () => {
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(md);
+          copied = true;
+        }
+      } catch {}
+      try {
+        const res = await api.saveGroupMarkdown(md, safeName);
+        if (res?.savedPath) {
+          showToast(
+            bi(
+              copied ? `已保存 Markdown 至 ${res.savedPath}（并复制剪贴板）` : `已保存 Markdown 至 ${res.savedPath}`,
+              copied ? `Saved Markdown to ${res.savedPath} (& copied)` : `Saved Markdown to ${res.savedPath}`
+            )
+          );
+        } else if (copied) {
+          showToast(bi("已脱敏复制完整 Markdown 到剪贴板", "Copied redacted Markdown to clipboard"));
+        }
+      } catch (err) {
+        if (copied) {
+          showToast(bi("已脱敏复制完整 Markdown 到剪贴板", "Copied redacted Markdown to clipboard"));
+        } else {
+          showToast(bi(`导出失败：${err instanceof Error ? err.message : String(err)}`, `Export failed`), true);
+        }
+      }
+    })();
+  });
+
+  document.getElementById("btn-group-compact")?.addEventListener("click", () => {
+    const g = getActiveGroup();
+    if (!g || g.messages.length < 2) return;
+    if (compactingGroupIds.has(g.id)) return;
+    const isGenerating = g.messages.some(
+      (m) => m.role === "assistant" && (m.status === "queued" || m.status === "sending" || m.status === "streaming")
+    );
+    if (isGenerating) {
+      showToast(bi("请等待当前生成完成或先停止后再压缩历史", "Wait for generation to finish or stop first before compacting"), true);
+      return;
+    }
+    const summary = buildCompactHistorySummary(g.messages);
+    if (!summary) {
+      showToast(bi("当前暂无可压缩的有效回复", "No completed replies to compact"), true);
+      return;
+    }
+    const ok = window.confirm(
+      bi(
+        `将把当前 ${g.messages.length} 条历史压缩为摘要写入「共享上下文」，并清空当前消息流以保持轻快。是否继续？`,
+        `Compact ${g.messages.length} messages into Shared Context and clear the feed to keep the room fast?`
+      )
+    );
+    if (!ok) return;
+    const prevContext = g.sharedContext;
+    const prevSkills = g.sharedSkills;
+    const prevRoles = g.memberRoles;
+    const msgIdsToClear = g.messages.map((m) => m.id);
+    compactingGroupIds.add(g.id);
+    void runAction(async () => {
+      let appended = false;
+      try {
+        await api.appendGroupSharedContext(g.id, summary);
+        appended = true;
+        bumpGroupAttachmentEpoch(g.id);
+        groupAttachmentsByGroup.delete(g.id);
+        groupQuoteByGroup.delete(g.id);
+        await api.startGroupNewTopic(g.id, true);
+        for (const id of msgIdsToClear) adoptedGroupMsgIds.delete(id);
+        groupSearchQuery = "";
+        showToast(bi("已压缩历史至共享上下文并开启清爽新流", "Compacted history into Shared Context"));
+      } catch (err) {
+        if (appended) {
+          try {
+            await api.updateGroupKnowledge({
+              groupId: g.id,
+              sharedContext: prevContext,
+              sharedSkills: prevSkills,
+              memberRoles: prevRoles,
+            });
+          } catch {}
+        }
+        throw err;
+      } finally {
+        compactingGroupIds.delete(g.id);
+      }
+    });
+  });
+
+  const groupSearchEl = document.getElementById("group-search-input") as HTMLInputElement | null;
+  if (groupSearchEl) {
+    if (document.activeElement !== groupSearchEl && groupSearchEl.value !== groupSearchQuery) {
+      groupSearchEl.value = groupSearchQuery;
+    }
+    groupSearchEl.addEventListener("compositionstart", () => {
+      groupSearchComposing = true;
+    });
+    groupSearchEl.addEventListener("compositionend", () => {
+      groupSearchComposing = false;
+      groupSearchQuery = groupSearchEl.value;
+      render();
+    });
+    groupSearchEl.addEventListener("input", () => {
+      if (groupSearchComposing) return;
+      groupSearchQuery = groupSearchEl.value;
+      render();
+    });
+  }
 
   const handleStopGroup = () => {
     const g = getActiveGroup();
@@ -5119,6 +5519,7 @@ function bindEvents(): void {
     bumpGroupAttachmentEpoch(g.id);
     groupAttachmentsByGroup.delete(g.id);
     groupQuoteByGroup.delete(g.id);
+    groupSearchQuery = "";
     void runAction(() => api.startGroupNewTopic(g.id, keep));
   });
 
@@ -5609,6 +6010,66 @@ function bindEvents(): void {
       api.updateSettings({ theme: (e.target as HTMLSelectElement).value as "system" | "light" | "dark" })
     );
   });
+  document.getElementById("btn-pick-download-dir")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const picked = await api.pickDownloadDir?.();
+      if (!picked) return;
+      const input = document.getElementById("set-download-dir") as HTMLInputElement | null;
+      if (input) input.value = picked;
+      await api.updateSettings({ downloadDir: picked });
+      showToast(bi("已更新下载保存目录", "Download folder updated"));
+    });
+  });
+  document.getElementById("btn-save-download-dir")?.addEventListener("click", () => {
+    const val = ((document.getElementById("set-download-dir") as HTMLInputElement | null)?.value || "").trim();
+    void runAction(
+      () => api.updateSettings({ downloadDir: val }),
+      val ? bi("已保存下载目录", "Download folder saved") : bi("已恢复系统默认下载目录", "Reset to default Downloads folder")
+    );
+  });
+  document.getElementById("btn-reset-download-dir")?.addEventListener("click", () => {
+    const input = document.getElementById("set-download-dir") as HTMLInputElement | null;
+    if (input) input.value = "";
+    void runAction(
+      () => api.updateSettings({ downloadDir: "" }),
+      bi("已恢复系统默认下载目录", "Reset to default Downloads folder")
+    );
+  });
+  document.getElementById("btn-export-diagnostics")?.addEventListener("click", () => {
+    const rootFs = parseFloat(getComputedStyle(document.documentElement).fontSize || "16") || 16;
+    const report = buildRedactedDiagnostics({
+      snapshot,
+      display: {
+        platform: navigator.platform || "unknown",
+        devicePixelRatio: window.devicePixelRatio || 1,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        rootFontSizePx: rootFs,
+        language: languagePref,
+      },
+      recentErrors: recentRuntimeErrors,
+    });
+    const text = JSON.stringify(report, null, 2);
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        // clipboard may be unavailable in some contexts; still trigger download below
+      }
+      try {
+        const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `muse-switcher-diagnostics-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch {
+        // ignore download fallback errors
+      }
+      showToast(bi("已导出并复制脱敏诊断信息（所有代理密码与凭据均已屏蔽）", "Redacted diagnostics exported & copied (all credentials masked)"));
+    })();
+  });
   document.getElementById("btn-save-adapters")?.addEventListener("click", () => {
     const raw = (document.getElementById("site-adapters-json") as HTMLTextAreaElement)?.value || "";
     void runAction(() => api.saveSiteAdapterOverrides(raw));
@@ -5863,6 +6324,14 @@ function bindEvents(): void {
             ? ` · Exit IP lookup failed: ${res.exitIpError}`
             : "";
         m.proxyTestMsg = res.message + exit;
+        m.pendingProxyCheck = {
+          proxyKey: normalizeProxyInput(proxy),
+          ok: Boolean(res.ok),
+          exitIp: res.exitIp ?? null,
+          exitCountry: res.exitCountry ?? null,
+          latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
+          checkedAtMs: Date.now(),
+        };
         render();
       });
     });
@@ -5896,9 +6365,26 @@ function bindEvents(): void {
         const ok = confirm("Turn on Filtered auto-approve for this account?\n\nOne-time tool “Allow” buttons will be clicked automatically without waiting for you, including publish/post/upload cards. Payment, sending messages/email to people, pure deletes, passwords/security and anything ambiguous still stay manual, but detection is text-based and cannot be perfect. Only continue if that trade-off is acceptable for this account.");
         if (!ok) return;
       }
+      if (proxyUrl && snapshot) {
+        const duplicates = snapshot.accounts.filter(
+          (a) => a.id !== m.editingId && normalizeProxyInput(a.proxyUrl || "") === proxyUrl
+        );
+        if (duplicates.length > 0) {
+          const names = duplicates.map((d) => d.alias).join("、");
+          const okShare = confirm(
+            bi(
+              `账号「${names}」已在使用相同代理。确定要让多个账号共用同一出口吗？`,
+              `Account(s) "${duplicates.map((d) => d.alias).join(", ")}" already use this proxy. Share the same exit anyway?`
+            )
+          );
+          if (!okShare) return;
+        }
+      }
       void runAction(async () => {
+        const prevIds = new Set((snapshot?.accounts || []).map((a) => a.id));
+        let savedSnap: ManagerSnapshot | null = null;
         if (m.editingId) {
-          await api.updateAccount({
+          savedSnap = await api.updateAccount({
             accountId: m.editingId,
             alias,
             email: emailEl ? (email || null) : undefined,
@@ -5911,7 +6397,22 @@ function bindEvents(): void {
             autoApproveMode,
           });
         } else {
-          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText, autoApprove, autoApproveMode });
+          savedSnap = await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText, autoApprove, autoApproveMode });
+        }
+        const savedId =
+          m.editingId ||
+          savedSnap?.accounts.find((a) => !prevIds.has(a.id))?.id ||
+          savedSnap?.activeAccountId ||
+          null;
+        if (savedId) {
+          if (proxyUrl && m.pendingProxyCheck && m.pendingProxyCheck.proxyKey === proxyUrl && m.pendingProxyCheck.ok) {
+            saveProxyCheckForAccount(savedId, m.pendingProxyCheck);
+          } else {
+            const existing = loadProxyChecks()[savedId];
+            if (!proxyUrl || (existing && existing.proxyKey !== proxyUrl)) {
+              saveProxyCheckForAccount(savedId, null);
+            }
+          }
         }
         await openModal(null);
       });

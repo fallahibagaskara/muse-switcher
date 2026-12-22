@@ -47,6 +47,9 @@ struct GroupChatThreadView: View {
     @State private var pendingAttachments: [GroupChatAttachment] = []
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var shareFile: ShareFileItem?
+    @State private var searchText: String = ""
+    @State private var compareView: Bool = false
+    @State private var adoptedIDs: Set<UUID> = []
 
     private static let bottomID = "group-thread-bottom"
     private static let allModes: [GroupWorkflowMode] = [.parallel, .review, .a2aRelay, .commander]
@@ -105,6 +108,21 @@ struct GroupChatThreadView: View {
                 if !group.isArchive {
                     modeBar(group)
                 }
+                if !group.messages.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField(L("Search messages"), text: $searchText)
+                            .textFieldStyle(.plain)
+                        if !searchText.isEmpty {
+                            Button { searchText = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemGroupedBackground)))
+                    .padding(.horizontal, 16).padding(.top, 8)
+                }
                 feed(group, proxy: proxy)
                 if group.isArchive {
                     archiveBar
@@ -149,6 +167,18 @@ struct GroupChatThreadView: View {
                                 }
                             } label: {
                                 Label(L("Apply scenario template"), systemImage: "rectangle.stack")
+                            }
+                        }
+                        if !group.messages.isEmpty {
+                            Button {
+                                compareView.toggle()
+                            } label: {
+                                Label(L(compareView ? "List view" : "Compare view"), systemImage: "rectangle.split.2x1")
+                            }
+                            Button {
+                                exportMarkdown(group)
+                            } label: {
+                                Label(L("Export as Markdown"), systemImage: "doc.text")
                             }
                         }
                         Button {
@@ -345,8 +375,10 @@ struct GroupChatThreadView: View {
             LazyVStack(spacing: 12) {
                 if group.messages.isEmpty {
                     emptyState(group)
+                } else if compareView {
+                    compareFeed(group)
                 } else {
-                    ForEach(group.messages) { message in
+                    ForEach(visibleMessages(group)) { message in
                         GroupMessageRow(
                             message: message,
                             account: message.accountID.flatMap { store.account(id: $0) },
@@ -357,7 +389,9 @@ struct GroupChatThreadView: View {
                             onContinue: onContinue,
                             onSaveContext: { saveContext(message) },
                             onRetry: { retry(message) },
-                            onQuote: group.isArchive ? nil : { quoteMessage = message; composerFocused = true }
+                            onQuote: group.isArchive ? nil : { quoteMessage = message; composerFocused = true },
+                            isAdopted: adoptedIDs.contains(message.id),
+                            onAdopt: group.isArchive ? nil : { adopt(message) }
                         )
                         .id(message.id)
                     }
@@ -405,6 +439,143 @@ struct GroupChatThreadView: View {
                 .padding(14)
                 .accessibilityLabel(L("Jump to latest message"))
             }
+        }
+    }
+
+    private func visibleMessages(_ group: GroupChatGroup) -> [GroupChatMessage] {
+        var msgs = group.messages
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            msgs = msgs.filter {
+                $0.content.lowercased().contains(q) || $0.senderName.lowercased().contains(q)
+            }
+        }
+        return msgs
+    }
+
+
+    /// Compare view: each round's replies as side-by-side columns you
+    /// swipe horizontally (a phone cannot honestly fit two full replies
+    /// at once), Adopt prominent on every column. Never blank: a round
+    /// with no replies, or a search with no matches, says so explicitly
+    /// instead of the feed silently vanishing.
+    @ViewBuilder
+    private func compareFeed(_ group: GroupChatGroup) -> some View {
+        let turns = compareTurns(group)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L("Compare view — replies side by side"))
+                .font(.subheadline.weight(.bold))
+            Text(L("Swipe sideways to see every reply. Tap Adopt to make one the shared baseline for the next round."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor.opacity(0.4), lineWidth: 1))
+
+        if !turns.contains(where: { !$0.replies.isEmpty }) {
+            VStack(spacing: 6) {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Text(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                     ? L("No member replies yet. Send a question and replies will appear side by side here.")
+                     : L("No replies match the search. Clear the search to see replies side by side."))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 32)
+        } else {
+            ForEach(turns) { turn in
+                if let user = turn.userMessage {
+                    messageRow(user, group: group)
+                }
+                if turn.replies.isEmpty {
+                    Text(L("Waiting for member replies…"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(turn.replies) { message in
+                                messageRow(message, group: group, isCompare: true)
+                                    .frame(width: 300)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .scrollClipDisabled()
+                }
+            }
+        }
+    }
+
+    private struct CompareTurn: Identifiable {
+        let id: UUID
+        var userMessage: GroupChatMessage?
+        var replies: [GroupChatMessage]
+    }
+
+    private func compareTurns(_ group: GroupChatGroup) -> [CompareTurn] {
+        var turns: [CompareTurn] = []
+        for message in visibleMessages(group) {
+            if message.isUser {
+                turns.append(CompareTurn(id: message.id, userMessage: message, replies: []))
+            } else if turns.isEmpty {
+                turns.append(CompareTurn(id: message.id, userMessage: nil, replies: [message]))
+            } else {
+                turns[turns.count - 1].replies.append(message)
+            }
+        }
+        return turns
+    }
+
+    private func messageRow(_ message: GroupChatMessage, group: GroupChatGroup, isCompare: Bool = false) -> some View {
+        GroupMessageRow(
+            message: message,
+            account: message.accountID.flatMap { store.account(id: $0) },
+            targetSummary: targetSummary(for: message, in: group),
+            progress: engine.progressByMessage[message.id],
+            isArchive: group.isArchive,
+            isEngineRunning: engine.isRunning,
+            onContinue: onContinue,
+            onSaveContext: { saveContext(message) },
+            onRetry: { retry(message) },
+            onQuote: group.isArchive ? nil : { quoteMessage = message; composerFocused = true },
+            isAdopted: adoptedIDs.contains(message.id),
+            onAdopt: group.isArchive ? nil : { adopt(message) },
+            isCompare: isCompare
+        )
+    }
+
+    private func adopt(_ message: GroupChatMessage) {
+        guard !adoptedIDs.contains(message.id), !message.content.isEmpty else { return }
+        adoptedIDs.insert(message.id)
+        let baseline = L("Adopted baseline")
+        let excerpt = String(message.content.prefix(1200))
+        appendSharedContext("[\(baseline) · \(message.senderName)] \(excerpt)")
+    }
+
+    private func exportMarkdown(_ group: GroupChatGroup) {
+        var md = "# \(group.name)\n\n"
+        for message in group.messages {
+            md += "## \(message.senderName)\n\n\(message.content)\n\n"
+        }
+        let name = group.name.replacingOccurrences(of: "/", with: "-")
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(name).md")
+        do {
+            try md.write(to: url, atomically: true, encoding: .utf8)
+            shareFile = ShareFileItem(url: url)
+        } catch {
+            showNotice(L("Export failed"))
         }
     }
 
@@ -1210,6 +1381,9 @@ private struct GroupMessageRow: View {
     let onSaveContext: () -> Void
     let onRetry: () -> Void
     var onQuote: (() -> Void)? = nil
+    var isAdopted: Bool = false
+    var onAdopt: (() -> Void)? = nil
+    var isCompare: Bool = false
 
     @State private var copied = false
 
@@ -1275,6 +1449,17 @@ private struct GroupMessageRow: View {
                 .font(.caption)
                 .foregroundStyle(message.status == .cancelled || message.status == .stopped ? Color.secondary : Color.orange)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+            if isCompare, !message.content.isEmpty, let onAdopt {
+                Button {
+                    onAdopt()
+                } label: {
+                    Label(L(isAdopted ? "Adopted" : "Adopt"), systemImage: isAdopted ? "star.fill" : "star")
+                        .font(.subheadline.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isAdopted)
             }
             if showsActions {
                 actions
@@ -1439,6 +1624,17 @@ private struct GroupMessageRow: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                    }
+                    if let onAdopt {
+                        Button {
+                            onAdopt()
+                        } label: {
+                            Label(L(isAdopted ? "Adopted" : "Adopt"), systemImage: isAdopted ? "star.fill" : "star")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isAdopted)
                     }
                     if !isArchive {
                         Button {

@@ -427,7 +427,8 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   }
 
   private func uniqueDownloadsDestination(suggestedFilename: String) -> URL {
-    let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+    let downloadsDir = controller?.effectiveDownloadsDir()
+      ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
     try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
 
@@ -643,6 +644,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var groupRunGen: [String: Int] = [:]
   private var activeGroupTasks: [String: [UUID: Task<Void, Never>]] = [:]
   private var cooldownUntilMs: [String: Int64] = [:]
+  private var messageTurnGen: [String: Int] = [:]
+  private var accountAutoApproveCounts: [String: Int] = [:]
   private var lastAssignedMs: [String: Int64] = [:]
   private var stickyChannelAccount: [String: MemberKey] = [:]
   private var groupContextSynced: [String: String] = [:]
@@ -1117,6 +1120,45 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     completionHandler([.banner, .sound])
   }
 
+  func defaultDownloadsDir() -> URL {
+    FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+  }
+
+  func validateDownloadDir(_ raw: String) throws -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return "" }
+    if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) {
+      throw NSError(domain: "MuseSwitcher", code: 400, userInfo: [NSLocalizedDescriptionKey: "Download folder path contains invalid control characters"])
+    }
+    let expanded = (trimmed as NSString).expandingTildeInPath
+    guard expanded.hasPrefix("/") else {
+      throw NSError(domain: "MuseSwitcher", code: 400, userInfo: [NSLocalizedDescriptionKey: "Download folder must be an absolute path (for example /Users/name/Downloads)"])
+    }
+    let standardized = URL(fileURLWithPath: expanded).standardizedFileURL.path
+    var isDir: ObjCBool = false
+    if FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir) {
+      guard isDir.boolValue else {
+        throw NSError(domain: "MuseSwitcher", code: 400, userInfo: [NSLocalizedDescriptionKey: "That path is a file, not a folder"])
+      }
+    } else {
+      do {
+        try FileManager.default.createDirectory(atPath: standardized, withIntermediateDirectories: true)
+      } catch {
+        throw NSError(domain: "MuseSwitcher", code: 400, userInfo: [NSLocalizedDescriptionKey: "Could not create or access the download folder: \(error.localizedDescription)"])
+      }
+    }
+    return standardized
+  }
+
+  func effectiveDownloadsDir() -> URL {
+    let custom = store.settings.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !custom.isEmpty, let validated = try? validateDownloadDir(custom), !validated.isEmpty {
+      return URL(fileURLWithPath: validated, isDirectory: true)
+    }
+    return defaultDownloadsDir()
+  }
+
   func registerDownload(id: String, download: WKDownload, filename: String, path: String, totalBytes: Int64) {
     liveDownloads[id] = download
     let item = DownloadItemRecord(
@@ -1538,7 +1580,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func makeSnapshot() -> ManagerSnapshot {
     let errs = accountErrors.map { AccountPageError(accountId: $0.key, message: $0.value) }
-    let botStates = accountBotStates.map { AccountBotState(accountId: $0.key, status: $0.value) }
+    let allBotAccIds = Set(accountBotStates.keys).union(accountAutoApproveCounts.keys)
+    let botStates = allBotAccIds.map { id in
+      AccountBotState(accountId: id, status: accountBotStates[id] ?? "idle", autoApproveCount: accountAutoApproveCounts[id])
+    }
     let adapters = mergeSiteAdapters(store.siteAdapterOverrides)
     let ovJson: String
     if store.siteAdapterOverrides.isEmpty {
@@ -2163,6 +2208,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if updateBotStatus(accountId, nextStatus: nextBotStatus, allowNotify: customWebView == nil) {
       transientChanged = true
     }
+    if let cnt = (obj["autoApproveCount"] as? NSNumber)?.intValue, cnt >= 0 {
+      if accountAutoApproveCounts[accountId] != cnt {
+        accountAutoApproveCounts[accountId] = cnt
+        transientChanged = true
+      }
+    }
 
     if (obj["loggedOut"] as? Bool) == true {
       if store.accounts[idx].authState != "logged_out" {
@@ -2483,8 +2534,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func probeBackgroundBotStatus(_ accountId: String) async {
     guard let entry = warmPool[accountId], entry.ready else { return }
-    guard let st = (try? await entry.webView.evaluateJavaScript(MuseScripts.lightBotStatusProbeJs)) as? String else { return }
-    if updateBotStatus(accountId, nextStatus: st, allowNotify: true) {
+    guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.lightBotStatusProbeJs)) as? String else { return }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    var st = ""
+    var cnt: Int? = nil
+    if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+      if let s = obj["status"] as? String { st = s }
+      if let n = (obj["autoApproveCount"] as? NSNumber)?.intValue, n >= 0 { cnt = n }
+    } else {
+      st = trimmed
+    }
+    let validStatuses: Set<String> = ["idle", "working", "needs_auth"]
+    var changed = false
+    if validStatuses.contains(st) {
+      changed = updateBotStatus(accountId, nextStatus: st, allowNotify: true)
+    }
+    if let cnt, accountAutoApproveCounts[accountId] != cnt {
+      accountAutoApproveCounts[accountId] = cnt
+      changed = true
+    }
+    if changed {
       emitSnapshot()
     }
   }
@@ -3024,6 +3093,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let removed = store.accounts.remove(at: idx)
       if let entry = warmPool.removeValue(forKey: id) { entry.webView.removeFromSuperview() }
       if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
+      accountBotStates.removeValue(forKey: id)
+      accountAutoApproveCounts.removeValue(forKey: id)
+      let uuid = deterministicDataStoreUUID(for: id)
+      try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
       try? await WKWebsiteDataStore.remove(forIdentifier: deterministicDataStoreUUID(for: removed.effectiveDataStoreId))
       if removed.effectiveDataStoreId != id {
         try? await WKWebsiteDataStore.remove(forIdentifier: deterministicDataStoreUUID(for: id))
@@ -3053,6 +3126,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("Account not found") }
       let ds = accountDataStore(for: store.accounts[idx])
       await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+      accountAutoApproveCounts.removeValue(forKey: id)
       store.accounts[idx].authState = "logged_out"
       store.accounts[idx].setAutoApproveMode("off")
       store.accounts[idx].email = nil
@@ -3296,11 +3370,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if !p.isEmpty && FileManager.default.fileExists(atPath: p) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
       } else {
-        let dlDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-          ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
-        NSWorkspace.shared.open(dlDir)
+        NSWorkspace.shared.open(effectiveDownloadsDir())
       }
       return true
+
+    case "pickDownloadDir":
+      let panel = NSOpenPanel()
+      panel.canChooseFiles = false
+      panel.canChooseDirectories = true
+      panel.allowsMultipleSelection = false
+      panel.canCreateDirectories = true
+      panel.directoryURL = effectiveDownloadsDir()
+      panel.prompt = "Choose download folder"
+      if panel.runModal() == .OK, let dir = panel.url {
+        return dir.path
+      }
+      return NSNull()
 
     case "cancelDownload":
       guard let id = args.first as? String else { return try toJsonObj(makeSnapshot()) }
@@ -3472,6 +3557,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "deleteGroupChat":
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Group chat not found") }
       cancelGroupTasksOnly(groupId: gid)
+      for m in store.groupChats[idx].messages { messageTurnGen.removeValue(forKey: m.id) }
       store.groupChats.remove(at: idx)
       if activeGroupId == gid { activeGroupId = store.groupChats.first?.id }
       return try toJsonObj(persistAndEmit())
@@ -3512,6 +3598,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Group chat not found") }
       let keep = (args.count > 1 ? args[1] as? Bool : nil) ?? true
       cancelGroupTasksOnly(groupId: gid)
+      for m in store.groupChats[idx].messages { messageTurnGen.removeValue(forKey: m.id) }
       store.groupChats[idx].messages = []
       store.groupChats[idx].threadBindings = []
       if !keep { store.groupChats[idx].sharedContext = "" }
@@ -3547,9 +3634,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let suggestedRaw = (args.count > 1 ? args[1] as? String : nil) ?? "muse-group-share.png"
       return try saveGroupShareImage(dataUrl: dataUrl, suggestedName: suggestedRaw)
 
+    case "saveGroupMarkdown":
+      guard let mdContent = args.first as? String else { throw AppError("Missing Markdown content") }
+      let suggestedRaw = (args.count > 1 ? args[1] as? String : nil) ?? "muse-group-chat.md"
+      return try saveGroupMarkdown(content: mdContent, suggestedName: suggestedRaw)
+
     case "retryGroupMessage":
       guard let gid = args.first as? String, args.count > 1, let mid = args[1] as? String else { throw AppError("Missing parameter") }
       return try toJsonObj(try await retryGroupMessage(groupId: gid, messageId: mid))
+
+    case "skipGroupMessage":
+      guard let gid = args.first as? String, args.count > 1, let mid = args[1] as? String else { throw AppError("Missing parameters") }
+      return try toJsonObj(try skipGroupMessage(groupId: gid, messageId: mid))
+
+    case "rerouteGroupMessage":
+      guard let gid = args.first as? String, args.count > 2, let mid = args[1] as? String, let targetAccId = args[2] as? String else { throw AppError("Missing parameters") }
+      return try toJsonObj(try await rerouteGroupMessage(groupId: gid, messageId: mid, targetAccountId: targetAccId))
 
     // MARK: External Agents
     case "upsertExternalAgent":
@@ -3866,6 +3966,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if let dn = p["desktopNotifications"] as? Bool { store.settings.desktopNotifications = dn }
       if let iv = p["silentSyncIntervalMins"] as? Int { store.settings.silentSyncIntervalMins = max(0, min(120, iv)) }
+      if let dl = p["downloadDir"] as? String {
+        store.settings.downloadDir = try validateDownloadDir(dl)
+      }
       if let acu = p["autoCheckUpdates"] as? Bool { store.settings.autoCheckUpdates = acu }
       restartSilentSyncTimer()
       restartUpdateCheckTimer()
@@ -4071,7 +4174,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if ev.depleted { continue }
       let k = m.key.keyId
-      usable.append((m, (cooldownUntilMs[k] ?? 0) > now, busyMembers.contains(k), ev, lastAssignedMs[k] ?? 0))
+      let inCd = (cooldownUntilMs[k] ?? 0) > now
+      usable.append((m, inCd, busyMembers.contains(k), ev, lastAssignedMs[k] ?? 0))
     }
     guard !usable.isEmpty else { throw AppError("All accounts under channel \"\(channel)\" have exhausted their quota") }
     if let sticky = stickyChannelAccount["\(group.id):\(channel)"],
@@ -4090,6 +4194,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func isGroupRunCancelled(_ groupId: String, expectedGen: Int) -> Bool {
     Task.isCancelled || (groupRunGen[groupId] ?? 0) != expectedGen
+  }
+
+  private func isMessageTurnCancelled(_ groupId: String, msgId: String, expectedGen: Int, expectedMsgGen: Int) -> Bool {
+    isGroupRunCancelled(groupId, expectedGen: expectedGen) || (messageTurnGen[msgId] ?? 0) != expectedMsgGen
   }
 
   private func trackGroupTask(groupId: String, _ work: @escaping @MainActor () async -> Void) {
@@ -4176,6 +4284,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if panel.runModal() == .OK, let url = panel.url {
       try pngData.write(to: url, options: .atomic)
       notice = "Share image saved to \(url.lastPathComponent)"
+      emitSnapshot()
+      return ["savedPath": url.path]
+    }
+    return ["canceled": true]
+  }
+
+  private func saveGroupMarkdown(content: String, suggestedName: String) throws -> [String: Any] {
+    let cleanBase = String(
+      suggestedName
+        .replacingOccurrences(of: #"[^a-zA-Z0-9_\-\u4e00-\u9fa5\.]+"#, with: "-", options: .regularExpression)
+        .replacingOccurrences(of: #"\.{2,}"#, with: ".", options: .regularExpression)
+        .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+        .prefix(80)
+    )
+    let fileName = cleanBase.isEmpty ? "muse-group-chat.md" : (cleanBase.lowercased().hasSuffix(".md") ? cleanBase : "\(cleanBase).md")
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+    panel.allowsOtherFileTypes = true
+    panel.nameFieldStringValue = fileName
+    panel.canCreateDirectories = true
+    if panel.runModal() == .OK, let url = panel.url {
+      try Data(content.utf8).write(to: url, options: .atomic)
+      notice = "Markdown saved to \(url.lastPathComponent)"
       emitSnapshot()
       return ["savedPath": url.path]
     }
@@ -4365,6 +4496,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let promptText = effectiveGroupPrompt(content: userContent, quote: origUser?.quote, hasAttachments: !attachments.isEmpty)
     let alias = store.groupChats[gIdx].messages[mIdx].senderName
     let autoCh = store.groupChats[gIdx].messages[mIdx].autoRoutedChannel
+    let nextMsgGen = (messageTurnGen[messageId] ?? 0) + 1
+    messageTurnGen[messageId] = nextMsgGen
     store.groupChats[gIdx].messages[mIdx].status = "queued"
     store.groupChats[gIdx].messages[mIdx].content = ""
     store.groupChats[gIdx].messages[mIdx].error = nil
@@ -4372,12 +4505,73 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let runGen = groupRunGen[groupId] ?? 0
     trackGroupTask(groupId: groupId) { [weak self] in
       guard let self else { return }
-      _ = await self.runMemberTurnWithFailover(groupId: groupId, member: EligibleMember(key: sender, alias: alias), msgId: messageId, rawContent: promptText, stageInstr: nil, hopDepth: 0, autoCh: autoCh, attachments: attachments, expectedGen: runGen)
+      _ = await self.runMemberTurnWithFailover(groupId: groupId, member: EligibleMember(key: sender, alias: alias), msgId: messageId, rawContent: promptText, stageInstr: nil, hopDepth: 0, autoCh: autoCh, attachments: attachments, expectedGen: runGen, expectedMsgGen: nextMsgGen)
     }
     return snap
   }
 
-  private func updateMsg(groupId: String, msgId: String, status: String? = nil, content: String? = nil, error: String?? = nil, sender: MemberKey? = nil, senderName: String? = nil, persist: Bool = false) {
+  private func skipGroupMessage(groupId: String, messageId: String) throws -> ManagerSnapshot {
+    guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
+          let mIdx = store.groupChats[gIdx].messages.firstIndex(where: { $0.id == messageId && $0.role == "assistant" }) else {
+      throw AppError("Message not found")
+    }
+    messageTurnGen[messageId, default: 0] += 1
+    if let sender = store.groupChats[gIdx].messages[mIdx].sender, sender.kind == "muse", let entry = warmPool[sender.id] {
+      let host = entry.webView.url?.host ?? "muse.ai"
+      let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+      let stopJs = MuseScripts.buildStopGroupWebViewJs(adapter: adapter)
+      entry.webView.evaluateJavaScript(stopJs, completionHandler: nil)
+    }
+    store.groupChats[gIdx].messages[mIdx].status = "stopped"
+    store.groupChats[gIdx].messages[mIdx].error = "Skipped this member"
+    return persistAndEmit()
+  }
+
+  private func rerouteGroupMessage(groupId: String, messageId: String, targetAccountId: String) async throws -> ManagerSnapshot {
+    guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
+          let mIdx = store.groupChats[gIdx].messages.firstIndex(where: { $0.id == messageId && $0.role == "assistant" }) else {
+      throw AppError("No message found to reroute")
+    }
+    guard let targetAcc = store.accounts.first(where: { $0.id == targetAccountId }) else {
+      throw AppError("Target Muse account does not exist")
+    }
+    let origUser = store.groupChats[gIdx].messages[..<mIdx].last(where: { $0.role == "user" })
+    let userContent = origUser?.content ?? ""
+    let attachments = origUser?.attachments ?? []
+    guard !userContent.isEmpty || !attachments.isEmpty else { throw AppError("Missing the original prompt") }
+    let promptText = effectiveGroupPrompt(content: userContent, quote: origUser?.quote, hasAttachments: !attachments.isEmpty)
+    let nextMsgGen = (messageTurnGen[messageId] ?? 0) + 1
+    messageTurnGen[messageId] = nextMsgGen
+    let prevStopTarget: (WarmMuseView, String)? = {
+      guard let prevSender = store.groupChats[gIdx].messages[mIdx].sender,
+            prevSender.kind == "muse",
+            let prevEntry = warmPool[prevSender.id] else { return nil }
+      let host = prevEntry.webView.url?.host ?? "muse.ai"
+      let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+      return (prevEntry, MuseScripts.buildStopGroupWebViewJs(adapter: adapter))
+    }()
+    let newKey = MemberKey(kind: "muse", id: targetAcc.id)
+    store.groupChats[gIdx].messages[mIdx].sender = newKey
+    store.groupChats[gIdx].messages[mIdx].senderName = targetAcc.alias
+    store.groupChats[gIdx].messages[mIdx].status = "queued"
+    store.groupChats[gIdx].messages[mIdx].content = ""
+    store.groupChats[gIdx].messages[mIdx].error = nil
+    let snap = persistAndEmit()
+    if let (prevEntry, stopJs) = prevStopTarget {
+      Task { @MainActor in
+        _ = try? await prevEntry.webView.evaluateJavaScript(stopJs)
+      }
+    }
+    let runGen = groupRunGen[groupId] ?? 0
+    trackGroupTask(groupId: groupId) { [weak self] in
+      guard let self else { return }
+      _ = await self.runMemberTurnWithFailover(groupId: groupId, member: EligibleMember(key: newKey, alias: targetAcc.alias), msgId: messageId, rawContent: promptText, stageInstr: nil, hopDepth: 0, autoCh: "muse", attachments: attachments, expectedGen: runGen, expectedMsgGen: nextMsgGen)
+    }
+    return snap
+  }
+
+  private func updateMsg(groupId: String, msgId: String, status: String? = nil, content: String? = nil, error: String?? = nil, sender: MemberKey? = nil, senderName: String? = nil, persist: Bool = false, expectedMsgGen: Int? = nil) {
+    if let expectedMsgGen, (messageTurnGen[msgId] ?? 0) != expectedMsgGen { return }
     guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
           let mIdx = store.groupChats[gIdx].messages.firstIndex(where: { $0.id == msgId }) else { return }
     if let status { store.groupChats[gIdx].messages[mIdx].status = status }
@@ -4592,20 +4786,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
-  private func runMemberTurnWithFailover(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int) async -> (member: EligibleMember, reply: String)? {
-    if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
-    if let reply = await runSingleMemberTurn(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth, attachments: attachments, expectedGen: expectedGen) {
+  private func runMemberTurnWithFailover(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int, expectedMsgGen: Int? = nil) async -> (member: EligibleMember, reply: String)? {
+    let msgGen = expectedMsgGen ?? (messageTurnGen[msgId] ?? 0)
+    if isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: msgGen) { return nil }
+    if let reply = await runSingleMemberTurn(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth, attachments: attachments, expectedGen: expectedGen, expectedMsgGen: msgGen) {
+      if isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: msgGen) { return nil }
       stickyChannelAccount["\(groupId):\(member.key.kind)"] = member.key
       cooldownUntilMs.removeValue(forKey: member.key.keyId)
       return (member, reply)
     }
-    if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+    if isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: msgGen) { return nil }
     cooldownUntilMs[member.key.keyId] = nowMs() + AUTO_ROUTE_COOLDOWN_MS
     guard let ch = autoCh, let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
     guard let nextM = try? pickAutoChannel(group: g, channel: ch, eligible: eligibleMembers(for: g), excluded: [member.key]) else { return nil }
+    if isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: msgGen) { return nil }
     lastAssignedMs[nextM.key.keyId] = nowMs()
-    updateMsg(groupId: groupId, msgId: msgId, status: "queued", content: "", error: .some(nil), sender: nextM.key, senderName: nextM.alias, persist: true)
-    if let reply2 = await runSingleMemberTurn(groupId: groupId, member: nextM, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth, attachments: attachments, expectedGen: expectedGen) {
+    updateMsg(groupId: groupId, msgId: msgId, status: "queued", content: "", error: .some(nil), sender: nextM.key, senderName: nextM.alias, persist: true, expectedMsgGen: msgGen)
+    if let reply2 = await runSingleMemberTurn(groupId: groupId, member: nextM, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth, attachments: attachments, expectedGen: expectedGen, expectedMsgGen: msgGen) {
+      if isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: msgGen) { return nil }
       stickyChannelAccount["\(groupId):\(nextM.key.kind)"] = nextM.key
       return (nextM, reply2)
     }
@@ -4645,8 +4843,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
-  private func runSingleMemberTurn(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, attachments: [GroupChatAttachment], expectedGen: Int) async -> String? {
-    guard !isGroupRunCancelled(groupId, expectedGen: expectedGen),
+  private func runSingleMemberTurn(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, attachments: [GroupChatAttachment], expectedGen: Int, expectedMsgGen: Int = 0) async -> String? {
+    let isCancelled = { [weak self] () -> Bool in
+      guard let self else { return true }
+      return self.isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: expectedMsgGen)
+    }
+    guard !isCancelled(),
           let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
     let busyKey = member.key.keyId
     retainGroupMember(busyKey)
@@ -4655,10 +4857,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     // Serialize turns targeting the exact same account so two prompts never collide in one tab
     while activeMemberTurns.contains(busyKey) {
-      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      if isCancelled() { return nil }
       try? await Task.sleep(nanoseconds: 250_000_000)
     }
-    if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+    if isCancelled() { return nil }
     activeMemberTurns.insert(busyKey)
     defer { activeMemberTurns.remove(busyKey) }
 
@@ -4668,32 +4870,32 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let includeK = member.key.kind != "muse" || groupContextSynced[syncKey] != fp
     let prompts = buildGroupMemberPrompt(group: g, memberKey: member.key, memberAlias: member.alias, eligible: eligible, rawUserContent: rawContent, stageInstruction: stageInstr, includeKnowledge: includeK, hopDepth: hopDepth)
 
-    updateMsg(groupId: groupId, msgId: msgId, status: "sending", error: .some(nil))
+    updateMsg(groupId: groupId, msgId: msgId, status: "sending", error: .some(nil), expectedMsgGen: expectedMsgGen)
 
     do {
       if member.key.kind == "api" || member.key.kind == "cli" {
         guard let ext = store.externalAgents.first(where: { $0.id == member.key.id }) else {
-          updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some("External member has been deleted"), persist: true)
+          updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some("External member has been deleted"), persist: true, expectedMsgGen: expectedMsgGen)
           return nil
         }
         let reply: String
         if ext.kind == "openai_api" {
           reply = try await executeOpenAiApiTurn(agent: ext, systemPrompt: prompts.systemPrompt, userPrompt: prompts.userPrompt, attachments: attachments, onProgress: { [weak self] partial in
             Task { @MainActor in
-              guard let self, !self.isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return }
-              self.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial)
+              guard let self, !self.isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: expectedMsgGen) else { return }
+              self.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial, expectedMsgGen: expectedMsgGen)
             }
           })
         } else {
           reply = try await executeLocalCliTurn(agent: ext, fullPrompt: prompts.combinedWebPrompt) { [weak self] partial in
             Task { @MainActor in
-              guard let self, !self.isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return }
-              self.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial)
+              guard let self, !self.isMessageTurnCancelled(groupId, msgId: msgId, expectedGen: expectedGen, expectedMsgGen: expectedMsgGen) else { return }
+              self.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial, expectedMsgGen: expectedMsgGen)
             }
           }
         }
-        if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
-        updateMsg(groupId: groupId, msgId: msgId, status: "done", content: reply, error: .some(nil), persist: true)
+        if isCancelled() { return nil }
+        updateMsg(groupId: groupId, msgId: msgId, status: "done", content: reply, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
         return reply
       }
 
@@ -4707,12 +4909,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
       for _ in 0..<60 where !entry.ready {
-        if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+        if isCancelled() { return nil }
         try? await Task.sleep(nanoseconds: 350_000_000)
       }
 
       await wakeAndSettleGroupWebView(entry)
-      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      if isCancelled() { return nil }
       let host = entry.webView.url?.host ?? "muse.ai"
       let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
 
@@ -4754,7 +4956,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           let retJs = MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: existingBound)
           var arrived = false
           for _ in 0..<2 {
-            if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+            if isCancelled() { return nil }
             _ = await evalJsonObj(retJs)
             try? await Task.sleep(nanoseconds: 650_000_000)
             let p2 = (await evalJsonObj(probeJs)) ?? [:]
@@ -4773,7 +4975,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             entry.ready = false
             entry.webView.load(URLRequest(url: targetUrl))
             for _ in 0..<35 where !entry.ready {
-              if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+              if isCancelled() { return nil }
               try? await Task.sleep(nanoseconds: 350_000_000)
             }
           }
@@ -4795,7 +4997,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           if (clickRes["clicked"] as? Bool) == true {
             expectedNewThread = true
             for _ in 0..<8 {
-              if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+              if isCancelled() { return nil }
               try? await Task.sleep(nanoseconds: 350_000_000)
               let p2 = (await evalJsonObj(probeJs)) ?? [:]
               let afterFormal = GroupThreadHelper.probeThreadUrl(probe: p2, patterns: adapter.threadUrlPatterns)
@@ -4814,13 +5016,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
 
-      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      if isCancelled() { return nil }
       let jobId = "job_\(UUID().uuidString.prefix(8))"
       let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments)
 
       var sendObj: [String: Any] = [:]
       for attempt in 0..<20 {
-        if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+        if isCancelled() { return nil }
         if let parsed = await evalJsonObj(sendJs) {
           sendObj = parsed
           let ok = (parsed["ok"] as? Bool) == true
@@ -4832,7 +5034,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         try? await Task.sleep(nanoseconds: 500_000_000)
       }
 
-      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      if isCancelled() { return nil }
       guard (sendObj["ok"] as? Bool) == true else {
         let st = (sendObj["status"] as? String) ?? "error"
         let finalStatus = (st == "needs_auth" || st == "logged_out") ? "needs_auth" : "error"
@@ -4854,7 +5056,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
       for _ in 0..<700 {
         try? await Task.sleep(nanoseconds: 450_000_000)
-        if isGroupRunCancelled(groupId, expectedGen: expectedGen) {
+        if isCancelled() {
           if !lastRealText.isEmpty && true {
             updateMsg(groupId: groupId, msgId: msgId, status: "stopped", content: lastRealText, error: .some(nil), persist: true)
           }
@@ -4868,7 +5070,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           expectedNewThread: expectedNewThread
         )
         guard let pObj = await evalJsonObj(pollJs) else { continue }
-        if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+        if isCancelled() { return nil }
         let state = (pObj["state"] as? String) ?? "streaming"
         let isTransient = (pObj["transient"] as? Bool) ?? false
         let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4960,7 +5162,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             entry.ready = false
             entry.webView.load(URLRequest(url: targetUrl))
             for _ in 0..<35 where !entry.ready {
-              if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+              if isCancelled() { return nil }
               try? await Task.sleep(nanoseconds: 350_000_000)
             }
             let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText)
@@ -4994,7 +5196,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
               entry.webView.reload()
             }
             for _ in 0..<35 where !entry.ready {
-              if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+              if isCancelled() { return nil }
               try? await Task.sleep(nanoseconds: 350_000_000)
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -5038,7 +5240,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             lastRealText = txt
             if txt != lastDisplayed {
               lastDisplayed = txt
-              updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt)
+              updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt, expectedMsgGen: expectedMsgGen)
             }
           } else if isTransient && lastRealText.isEmpty && !txt.isEmpty && txt != lastDisplayed {
             lastDisplayed = txt
@@ -5056,7 +5258,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
 
-      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      if isCancelled() { return nil }
       if !lastRealText.isEmpty {
         updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true)
         return lastRealText
@@ -5066,8 +5268,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     } catch is CancellationError {
       return nil
     } catch {
-      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
-      updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some(error.localizedDescription), persist: true)
+      if isCancelled() { return nil }
+      updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some(error.localizedDescription), persist: true, expectedMsgGen: expectedMsgGen)
       return nil
     }
   }
@@ -5719,6 +5921,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
           "isGenerating": (obj["isGenerating"] as? Bool) ?? (accountBotStates[accId] == "working"),
           "hasPendingApproval": (obj["hasPendingApproval"] as? Bool) ?? (accountBotStates[accId] == "needs_auth"),
+          "approvalDetail": (obj["approvalDetail"] as? String) ?? "",
           "messages": (obj["messages"] as? [[String: Any]]) ?? [],
         ]
         return (true, data, nil)
@@ -5738,6 +5941,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
           "isGenerating": (obj["isGenerating"] as? Bool) ?? (accountBotStates[accId] == "working"),
           "hasPendingApproval": (obj["hasPendingApproval"] as? Bool) ?? (accountBotStates[accId] == "needs_auth"),
+          "approvalDetail": (obj["approvalDetail"] as? String) ?? "",
           "messages": (obj["messages"] as? [[String: Any]]) ?? [],
         ]
         return (true, data, nil)
@@ -5748,12 +5952,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           return (false, nil, "Account not found")
         }
         let text = ((params["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return (false, nil, "Message content cannot be empty") }
+        let rawAtts = params["attachments"] != nil ? (try? decodeArg(params["attachments"], as: [GroupChatAttachment].self)) : nil
+        let attachments = validateGroupAttachments(rawAtts)
+        guard !text.isEmpty || !attachments.isEmpty else { return (false, nil, "Message content cannot be empty") }
         let entry = try await prepareAccountViewForRelay(accId)
         let host = entry.webView.url?.host ?? "muse.ai"
         let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
         let jobId = "relay_\(UUID().uuidString.prefix(8))"
-        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: text)
+        let promptToSend = text.isEmpty ? "Please look at this image." : text
+        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: promptToSend, attachments: attachments)
         var okSent = false
         var lastErr = "Send failed. Make sure the account is signed in and the page has finished loading"
         for attempt in 0..<8 {
@@ -6006,6 +6213,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "url": (chatObj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
           "isGenerating": (chatObj["isGenerating"] as? Bool) ?? (accountBotStates[accId] == "working"),
           "hasPendingApproval": (chatObj["hasPendingApproval"] as? Bool) ?? (accountBotStates[accId] == "needs_auth"),
+          "approvalDetail": (chatObj["approvalDetail"] as? String) ?? "",
           "messages": (chatObj["messages"] as? [[String: Any]]) ?? [],
         ], nil)
 
@@ -6088,16 +6296,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
       case "relay.approvePending":
         guard let accId = params["accountId"] as? String,
-              let entry = warmPool[accId] else {
+              warmPool[accId] != nil else {
           return (false, nil, "This account has not been warmed up yet")
         }
-        let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayApprovePendingJs)) as? String ?? "{}"
+        let decision = ((params["decision"] as? String) ?? "allow").lowercased() == "deny" ? "deny" : "allow"
+        let preparedEntry = try await prepareAccountViewForRelay(accId)
+        let js = MuseScripts.buildRelayApprovePendingJs(decision: decision)
+        let raw = (try? await preparedEntry.webView.evaluateJavaScript(js)) as? String ?? "{}"
         let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
         if (obj["approved"] as? Bool) == true {
           accountBotStates[accId] = "working"
           emitSnapshot()
+        } else if (obj["denied"] as? Bool) == true {
+          accountBotStates[accId] = "idle"
+          emitSnapshot()
         }
         return (true, obj, nil)
+
+      case "relay.stopGeneration":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "Account does not exist")
+        }
+        if let entry = warmPool[accId] {
+          let host = entry.webView.url?.host ?? "muse.ai"
+          let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+          let stopJs = MuseScripts.buildStopGroupWebViewJs(adapter: adapter)
+          _ = try? await entry.webView.evaluateJavaScript(stopJs)
+        }
+        accountBotStates[accId] = "idle"
+        emitSnapshot()
+        return (true, ["stopped": true, "accountId": accId], nil)
 
       case "relay.switchBest":
         let currentId = params["currentAccountId"] as? String

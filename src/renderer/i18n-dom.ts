@@ -660,6 +660,31 @@ const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEXTAREA", "CODE", "PRE"]);
 // ---------------------------------------------------------------------------
 
 const ID_PHRASES: Record<string, string> = {
+  // v1.8.7 upstream safe package
+  "Compare": "Bandingkan",
+  "List View": "Tampilan daftar",
+  "Adopt": "Adopsi",
+  "Adopted": "Teradopsi",
+  "Adopt as baseline context for next round": "Adopsi sebagai konteks dasar ronde berikutnya",
+  "Already adopted as baseline context": "Sudah diadopsi sebagai konteks dasar",
+  "Export Diagnostics": "Ekspor diagnostik",
+  "Export MD": "Ekspor MD",
+  "Download Folder": "Folder unduhan",
+  "Download folder saved": "Folder unduhan tersimpan",
+  "Download folder updated": "Folder unduhan diperbarui",
+  "System Downloads folder": "Folder Unduhan sistem",
+  "Reset to default Downloads folder": "Reset ke folder Unduhan bawaan",
+  "Browse": "Jelajahi",
+  "Skip": "Lewati",
+  "Skipped member": "Anggota dilewati",
+  "Reroute": "Alihkan",
+  "Reroute to another healthy Muse account": "Alihkan ke akun Muse sehat lain",
+  "No other healthy Muse account available": "Tidak ada akun Muse sehat lain",
+  "Compact": "Padatkan",
+  "Compacted history into Shared Context": "Riwayat dipadatkan ke konteks bersama",
+  "No completed replies to compact": "Tidak ada balasan selesai untuk dipadatkan",
+  "Copied redacted Markdown to clipboard": "Markdown teredaksi disalin",
+  "Jump to account WebView to approve": "Buka halaman akun untuk menyetujui",
   // Topbar, navigation & subbar
   "Dashboard": "Dasbor",
   "Workspace": "Ruang Kerja",

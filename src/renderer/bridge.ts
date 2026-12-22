@@ -134,11 +134,22 @@ export interface MuseDesktopApi {
     attachments?: GroupChatAttachment[];
     quote?: GroupQuoteRef | null;
     discussionRounds?: number;
+    cooldownAccountIds?: string[];
   }) => Promise<ManagerSnapshot>;
   stopGroupGeneration: (groupId: string) => Promise<ManagerSnapshot>;
   retryGroupMessage: (groupId: string, messageId: string) => Promise<ManagerSnapshot>;
+  skipGroupMessage: (groupId: string, messageId: string) => Promise<ManagerSnapshot>;
+  rerouteGroupMessage: (
+    groupId: string,
+    messageId: string,
+    targetAccountId: string
+  ) => Promise<ManagerSnapshot>;
   saveGroupShareImage: (
     dataUrl: string,
+    suggestedName: string
+  ) => Promise<{ savedPath: string | null }>;
+  saveGroupMarkdown: (
+    content: string,
     suggestedName: string
   ) => Promise<{ savedPath: string | null }>;
 
@@ -189,6 +200,7 @@ export interface MuseDesktopApi {
   saveSiteAdapterOverrides: (rawJson: string) => Promise<ManagerSnapshot>;
   resetSiteAdapterOverrides: () => Promise<ManagerSnapshot>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<ManagerSnapshot>;
+  pickDownloadDir?: () => Promise<string | null>;
 
   exportEncryptedBackup: (
     passphrase: string
@@ -329,8 +341,13 @@ export function createNativeMuseApi(): MuseDesktopApi {
     sendGroupMessage: (payload) => invoke("sendGroupMessage", payload),
     stopGroupGeneration: (groupId) => invoke("stopGroupGeneration", groupId),
     retryGroupMessage: (groupId, messageId) => invoke("retryGroupMessage", groupId, messageId),
+    skipGroupMessage: (groupId, messageId) => invoke("skipGroupMessage", groupId, messageId),
+    rerouteGroupMessage: (groupId, messageId, targetAccountId) =>
+      invoke("rerouteGroupMessage", groupId, messageId, targetAccountId),
     saveGroupShareImage: (dataUrl, suggestedName) =>
       invoke("saveGroupShareImage", dataUrl, suggestedName),
+    saveGroupMarkdown: (content, suggestedName) =>
+      invoke("saveGroupMarkdown", content, suggestedName),
 
     upsertExternalAgent: (payload) => invoke("upsertExternalAgent", payload),
     deleteExternalAgent: (id) => invoke("deleteExternalAgent", id),
@@ -356,6 +373,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     saveSiteAdapterOverrides: (rawJson) => invoke("saveSiteAdapterOverrides", rawJson),
     resetSiteAdapterOverrides: () => invoke("resetSiteAdapterOverrides"),
     updateSettings: (patch) => invoke("updateSettings", patch),
+    pickDownloadDir: () => invoke("pickDownloadDir"),
 
     exportEncryptedBackup: (passphrase) => invoke("exportEncryptedBackup", passphrase),
     importEncryptedBackup: (passphrase) => invoke("importEncryptedBackup", passphrase),

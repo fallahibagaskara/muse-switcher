@@ -369,6 +369,7 @@ class WebViewManager(
     private var appliedProxyKey: String? = null
     private var appliedProxyAccountId: String? = null
     private var appliedProxySettings: AccountProxySettings? = null
+    private var activeProxyRelay: LocalLoopbackProxyRelay? = null
     private val loadedProxyKey = mutableMapOf<String, String>()
     private val proxyAuthAttempts = mutableMapOf<String, Int>()
 
@@ -425,13 +426,31 @@ class WebViewManager(
                 val listener = Runnable { if (cont.isActive) cont.resume(true) }
                 try {
                     if (settings == null) {
+                        activeProxyRelay?.stop(); activeProxyRelay = null
                         ProxyController.getInstance().clearProxyOverride(executor, listener)
                     } else {
-                        val host = if (settings.host.contains(':')) {
-                            "[${settings.host}]"
-                        } else settings.host
-                        val rule = "${settings.type.raw}://$host:${settings.port}"
-                        val config = ProxyConfig.Builder().addProxyRule(rule).build()
+                        val password = ProxyPasswordCrypto.decrypt(settings.passwordCipher)
+                        val rule = if (!settings.username.isNullOrEmpty() || !password.isNullOrEmpty()) {
+                            activeProxyRelay?.stop()
+                            val relay = LocalLoopbackProxyRelay(
+                                RelayUpstream(settings.type.raw, settings.host, settings.port, settings.username, password)
+                            )
+                            relay.start()
+                            activeProxyRelay = relay
+                            "http://127.0.0.1:${relay.localPort}"
+                        } else {
+                            activeProxyRelay?.stop(); activeProxyRelay = null
+                            val host = if (settings.host.contains(':')) {
+                                "[${settings.host}]"
+                            } else settings.host
+                            "${settings.type.raw}://$host:${settings.port}"
+                        }
+                        val config = ProxyConfig.Builder()
+                            .addProxyRule(rule)
+                            .addBypassRule("127.0.0.1")
+                            .addBypassRule("localhost")
+                            .addBypassRule("<local>")
+                            .build()
                         ProxyController.getInstance().setProxyOverride(config, executor, listener)
                     }
                 } catch (e: Exception) {
