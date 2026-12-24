@@ -1,6 +1,9 @@
-name: PR Check (macOS & Windows)
+name: Compile Gate (all platforms, before tag)
 
 on:
+  push:
+    branches:
+      - main
   pull_request:
     branches:
       - main
@@ -88,3 +91,37 @@ jobs:
             $mb = [math]::Round($exe.Length / 1MB, 2)
             Write-Host "Built NSIS installer: $($exe.Name) ($mb MB)"
           }
+
+  android:
+    name: Android Compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Verify and compile Android release
+        working-directory: android
+        run: |
+          python3 tools/verify.py
+          ./gradlew :app:compileReleaseKotlin --no-daemon
+
+  ios:
+    name: iOS Compile (unsigned)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer || sudo xcode-select -p
+      - name: Build for iPhone (signing off)
+        run: |
+          xcodebuild -project ios/MuseSwitcher.xcodeproj \
+            -scheme MuseSwitcher \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath build \
+            build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""

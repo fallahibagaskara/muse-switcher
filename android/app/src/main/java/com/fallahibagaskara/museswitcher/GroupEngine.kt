@@ -698,6 +698,24 @@ class GroupEngine(
         // draft guard below then checks the thread we will send in.
         val routing = prepareThreadBinding(id, groupId, accountId, view)
         if (!alive(id)) return Outcome.Cancelled
+        if (!routing.sideChatConfirmed) {
+            // Fail-closed (upstream 3b4a685): never send a group
+            // prompt into whatever chat happens to be open. A draft
+            // is the more actionable message when one is sitting in
+            // the composer; an expired sign-in reports as such.
+            if (routing.needsLogin) {
+                return fail(GroupChatStatus.NEEDS_LOGIN,
+                    routing.failReason ?: "This account's sign-in has expired. Open the account and sign in again, then try again.")
+            }
+            if (composerHasDraft(view)) {
+                if (!alive(id)) return Outcome.Cancelled
+                return fail(GroupChatStatus.FAILED,
+                    "This account has an unsent draft in its chat box, so nothing was sent — sending would have replaced it. Open the account, send or clear the draft, then try again.")
+            }
+            if (!alive(id)) return Outcome.Cancelled
+            return fail(GroupChatStatus.FAILED,
+                routing.failReason ?: "Dedicated side-chat isolation could not be confirmed, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again.")
+        }
         if (composerHasDraft(view)) {
             if (!alive(id)) return Outcome.Cancelled
             return fail(GroupChatStatus.FAILED,
@@ -711,7 +729,11 @@ class GroupEngine(
         val sendJs = webViews.scripts.groupSend(jobId, prompt, if (attachImages) batchAttachments else emptyList())
 
         var outcome = attemptSend(id, view, sendJs, jobId, 10)
-        if (outcome is SendOutcome.NoComposer && routing.boundThreadUrl == null && alive(id)) {
+        // Home fallback only when no new side chat was just opened:
+        // navigating home from a confirmed /new side chat and sending
+        // there would land the prompt in the main chat.
+        if (outcome is SendOutcome.NoComposer && routing.boundThreadUrl == null &&
+            !routing.expectedNewThread && alive(id)) {
             val path = android.net.Uri.parse(view.url ?: "").path ?: ""
             if (path != "/" && path.isNotEmpty()) {
                 updateMessage(id, groupId, messageId, true) { it.status = GroupChatStatus.PREPARING }
@@ -755,7 +777,12 @@ class GroupEngine(
 
     private data class ThreadRouting(
         val boundThreadUrl: String?,
-        val expectedNewThread: Boolean
+        val expectedNewThread: Boolean,
+        // Fail-closed gate (upstream 3b4a685): on muse.ai the send
+        // proceeds only when the dedicated side chat is confirmed.
+        val sideChatConfirmed: Boolean,
+        val failReason: String? = null,
+        val needsLogin: Boolean = false
     )
 
     private fun saveThreadBinding(
@@ -769,11 +796,16 @@ class GroupEngine(
         store.saveGroups()
     }
 
-    /** Desktop's pre-send dedicated-thread routing: reuse the bound
-     *  thread (return-click, then navigate), adopt a parked empty
-     *  formal thread, or click "New side chat". Best-effort like
-     *  desktop: if nothing binds, the send proceeds in the open chat
-     *  and the poll lock captures the formal URL once anchored. */
+    /** Desktop's pre-send dedicated-thread routing, fail-closed
+     *  (upstream 3b4a685): reuse the bound thread (return-click,
+     *  then navigate, then a final probe), adopt a parked empty
+     *  formal thread, or click "New side chat" — with an SPA
+     *  hydration wait on cold start and drawer-open retries. On a
+     *  muse.ai page the caller sends ONLY when one of those is
+     *  confirmed; otherwise nothing is sent, so a group prompt can
+     *  never land in the main chat because the page had not
+     *  hydrated yet. A non-muse page keeps the old behaviour
+     *  (desktop parity: confirmed starts true off muse.ai). */
     private suspend fun prepareThreadBinding(
         id: String, groupId: String, accountId: String, view: WebView
     ): ThreadRouting {
@@ -783,6 +815,11 @@ class GroupEngine(
             ?.let { GroupThreadHelper.normalizeGroupThreadUrl(it, patterns) }
         var expectedNewThread = false
         val probeJs = webViews.scripts.groupThreadProbe()
+        val host = android.net.Uri.parse(view.url ?: "").host ?: ""
+        val isMuseTarget = GroupThreadHelper.isMuseHost(host)
+        var sideChatConfirmed = !isMuseTarget
+        var failReason: String? = null
+        var needsLogin = false
 
         val existingBound = bound
         if (existingBound != null) {
@@ -790,8 +827,13 @@ class GroupEngine(
             val curUrl = GroupThreadHelper.captureThreadUrl(
                 view.url ?: "",
                 probe?.optString("url")?.takeIf { it.isNotEmpty() },
-                false, patterns) ?: (view.url ?: "")
-            if (GroupThreadHelper.boundThreadUrlMismatch(curUrl, existingBound)) {
+                false, patterns)
+                ?: probe?.let { GroupThreadHelper.probeThreadUrl(it, patterns) }
+                ?: probe?.optString("url")?.takeIf { it.isNotEmpty() }
+                ?: (view.url ?: "")
+            if (!GroupThreadHelper.boundThreadUrlMismatch(curUrl, existingBound)) {
+                sideChatConfirmed = true
+            } else {
                 var arrived = false
                 for (attempt in 0 until 2) {
                     if (!alive(id)) break
@@ -801,57 +843,123 @@ class GroupEngine(
                     val u2 = GroupThreadHelper.captureThreadUrl(
                         view.url ?: "",
                         p2?.optString("url")?.takeIf { it.isNotEmpty() },
-                        false, patterns) ?: ""
+                        false, patterns)
+                        ?: p2?.let { GroupThreadHelper.probeThreadUrl(it, patterns) }
+                        ?: p2?.optString("url")?.takeIf { it.isNotEmpty() }
+                        ?: ""
                     if (!GroupThreadHelper.boundThreadUrlMismatch(u2, existingBound)) {
                         arrived = true
                         break
                     }
                 }
-                if (!arrived) {
+                if (!arrived && alive(id)) {
                     view.loadUrl(existingBound)
                     waitForPage(id, view)
                     installHooksAndWake(view)
+                    // Final probe after the navigate fallback: the
+                    // load finishing is not proof we arrived.
+                    delay(400)
+                    val pFinal = view.evalJson(probeJs)
+                    val uFinal = GroupThreadHelper.captureThreadUrl(
+                        view.url ?: "",
+                        pFinal?.optString("url")?.takeIf { it.isNotEmpty() },
+                        true, patterns)
+                        ?: pFinal?.let { GroupThreadHelper.probeThreadUrl(it, patterns) }
+                        ?: pFinal?.optString("url")?.takeIf { it.isNotEmpty() }
+                        ?: ""
+                    if (!GroupThreadHelper.boundThreadUrlMismatch(uFinal, existingBound)) {
+                        arrived = true
+                    }
+                }
+                if (arrived) {
+                    sideChatConfirmed = true
+                } else if (isMuseTarget) {
+                    failReason = "Could not return to this group's dedicated side chat, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again."
                 }
             }
-        } else {
-            val host = android.net.Uri.parse(view.url ?: "").host ?: ""
-            if (GroupThreadHelper.isMuseHost(host)) {
-                val probe = view.evalJson(probeJs)
+        } else if (isMuseTarget) {
+            // SPA hydration retry on cold start: concurrent member
+            // pages can take seconds to render a composer; probing
+            // once and giving up is what used to send into the
+            // main chat (or fail spuriously).
+            var probe: org.json.JSONObject? = null
+            for (attempt in 0 until 20) {
+                if (!alive(id)) break
+                probe = view.evalJson(probeJs)
+                if (probe?.optBoolean("loggedOut") == true) {
+                    needsLogin = true
+                    failReason = "This account's sign-in has expired. Open the account and sign in again, then try again."
+                    break
+                }
+                if (probe?.optBoolean("hasComposer") == true) break
+                delay(500)
+            }
+            if (failReason == null && alive(id)) {
                 val adopted = probe?.let {
                     GroupThreadHelper.canAdoptCurrentEmptyThread(it, patterns)
                 }
                 if (adopted != null) {
                     bound = adopted
                     saveThreadBinding(id, groupId, accountId, adopted)
-                } else if (probe?.optBoolean("composerEmpty", true) != false) {
-                    // Only open a new side chat over an empty composer:
-                    // a draft in the open chat must never be navigated
-                    // away from (the draft guard reports it instead).
+                    sideChatConfirmed = true
+                } else if (probe?.optBoolean("hasComposer") != true ||
+                    probe?.optBoolean("composerEmpty", true) != false) {
+                    // Only open a new side chat over an empty (or
+                    // absent) composer: a draft in the open chat must
+                    // never be navigated away from — the caller's
+                    // draft guard reports it instead. No composer at
+                    // all (Spaces/Library/settings) has no draft to
+                    // protect, so the drawer route still runs.
                     val beforeFormal = probe?.let {
                         GroupThreadHelper.probeThreadUrl(it, patterns)
                     }
-                    val clickRes = view.evalJson(webViews.scripts.groupNewThreadClick())
-                    if (clickRes?.optBoolean("clicked") == true) {
-                        expectedNewThread = true
-                        for (attempt in 0 until 8) {
-                            if (!alive(id)) break
-                            delay(350)
-                            val p2 = view.evalJson(probeJs) ?: continue
-                            val afterFormal =
-                                GroupThreadHelper.probeThreadUrl(p2, patterns)
-                            if (afterFormal != null && afterFormal != beforeFormal) {
-                                bound = afterFormal
-                                saveThreadBinding(id, groupId, accountId, afterFormal)
-                                break
-                            }
-                            if (p2.optBoolean("hasComposer") &&
-                                p2.optString("pathname").contains("/new")) break
+                    for (attempt in 0 until 4) {
+                        if (!alive(id)) break
+                        if (attempt > 0) {
+                            view.evalJson(webViews.scripts.groupOpenSideChats())
+                            delay(650)
                         }
+                        var clickRes = view.evalJson(webViews.scripts.groupNewThreadClick())
+                        if (clickRes?.optBoolean("clicked") != true) {
+                            view.evalJson(webViews.scripts.groupOpenSideChats())
+                            delay(550)
+                            clickRes = view.evalJson(webViews.scripts.groupNewThreadClick())
+                        }
+                        if (clickRes?.optBoolean("clicked") == true) {
+                            expectedNewThread = true
+                            for (probeAttempt in 0 until 10) {
+                                if (!alive(id)) break
+                                delay(350)
+                                val p2 = view.evalJson(probeJs) ?: continue
+                                val afterFormal =
+                                    GroupThreadHelper.probeThreadUrl(p2, patterns)
+                                if (afterFormal != null && afterFormal != beforeFormal) {
+                                    bound = afterFormal
+                                    saveThreadBinding(id, groupId, accountId, afterFormal)
+                                    sideChatConfirmed = true
+                                    break
+                                }
+                                val curPath = p2.optString("pathname").lowercase()
+                                if (p2.optBoolean("hasComposer") &&
+                                    (curPath.contains("/new") || curPath.contains("/draft"))) {
+                                    sideChatConfirmed = true
+                                    break
+                                }
+                            }
+                        }
+                        if (sideChatConfirmed) break
+                        delay(700)
                     }
+                    if (!sideChatConfirmed) {
+                        failReason = "The dedicated side chat could not be confirmed (the page may still be loading), so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again."
+                    }
+                } else {
+                    failReason = "Dedicated side-chat isolation could not be confirmed, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again."
                 }
             }
         }
-        return ThreadRouting(bound, expectedNewThread)
+        return ThreadRouting(
+            bound, expectedNewThread, sideChatConfirmed, failReason, needsLogin)
     }
 
     private suspend fun attemptSend(

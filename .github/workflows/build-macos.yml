@@ -46,6 +46,8 @@ jobs:
         run: |
           VER=$(node -p "require('./package.json').version")
           ARCH=$(uname -m)
+          # Honest arch label: the binary inside must match the asset name.
+          lipo -archs "dist/Muse Switcher.app/Contents/MacOS/MuseSwitcher" | grep -qw "$ARCH"
           mkdir -p dist-release
           ditto -c -k --keepParent "dist/Muse Switcher.app" "dist-release/Muse-Switcher-${VER}-macOS-${ARCH}.zip"
           test -f "dist/release-${VER}/Muse-Switcher-${VER}-macOS-${ARCH}.dmg"

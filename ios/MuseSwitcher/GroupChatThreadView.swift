@@ -1441,7 +1441,7 @@ private struct GroupMessageRow: View {
             if let error = message.error?.trimmingCharacters(in: .whitespacesAndNewlines),
                !error.isEmpty {
                 Label(
-                    error,
+                    L(error),
                     systemImage: message.status == .needsLogin
                         ? "person.crop.circle.badge.exclamationmark"
                         : "exclamationmark.triangle"

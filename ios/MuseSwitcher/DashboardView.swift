@@ -1647,6 +1647,7 @@ struct SettingsView: View {
     @AppStorage("appAppearance") private var appAppearance = AppAppearance.system.rawValue
     @EnvironmentObject private var store: AccountStore
     @ObservedObject private var updateChecker = UpdateChecker.shared
+    @ObservedObject private var quotaService = QuotaService.shared
     @State private var activeSheet: SettingsSheet?
     @State private var pendingShareURL: URL?
     @State private var showPlainImporter = false
@@ -1677,6 +1678,7 @@ struct SettingsView: View {
                 languageSection
                 appearanceSection
                 updatesSection
+                healthSection
                 encryptedBackupSection
                 plainBackupSection
                 manageSection
@@ -1846,6 +1848,44 @@ struct SettingsView: View {
         }
     }
 
+
+    private var healthSection: some View {
+        Section {
+            ForEach(store.accounts) { account in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account.name).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(healthLine(account)).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+            if store.accounts.isEmpty {
+                Text(L("No accounts yet")).font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(L("Health check"))
+        } footer: {
+            Text(healthFooter)
+        }
+    }
+
+    private var healthFooter: String {
+        let update = updateChecker.availableUpdate.map { " · " + String(format: L("Update v%@ available"), $0.version) } ?? ""
+        return "WKWebView · iOS \(UIDevice.current.systemVersion) · Muse Switcher v\(updateChecker.currentVersion ?? "—")\(update)"
+    }
+
+    private func healthLine(_ account: MuseAccount) -> String {
+        let login = account.cookies.isEmpty ? L("Not logged in") : L("Logged in")
+        let quota: String
+        if let snap = quotaService.snapshots[account.id] {
+            let stale = Date().timeIntervalSince(snap.checkedAt) > 30 * 60
+            quota = (stale ? L("Quota stale") : L("Quota fresh")) + " · " + snap.checkedAt.formatted(date: .abbreviated, time: .shortened)
+        } else {
+            quota = L("Quota not checked yet")
+        }
+        let proxy = account.proxy?.isActive == true ? (account.proxy?.badgeText ?? L("Proxy")) : L("Direct (no proxy)")
+        return "\(login) · \(quota)\n\(proxy) · \(L("Auto-approve")): \(account.autoApproveModeLabel)"
+    }
+
     private var encryptedBackupSection: some View {
         Section {
             settingsRow(
@@ -1892,7 +1932,7 @@ struct SettingsView: View {
         } header: {
             Text(L("Plain JSON backup"))
         } footer: {
-            Text(L("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices. Proxy settings and passwords are not included."))
+            Text(L("Warning: this file contains full login sessions — anyone who gets it can open your accounts. Prefer the encrypted backup above. Proxy settings and passwords are not included."))
         }
     }
 

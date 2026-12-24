@@ -34,6 +34,14 @@ import {
   type DiagnosticsErrorEntry,
   type ProxyCheckCacheEntry,
 } from "../shared/diagnostics";
+import {
+  deriveSpaceTitle,
+  normalizeMuseSpaceUrl,
+  removeSharedSpaceBookmark,
+  upsertSharedSpaceBookmark,
+  type GroupBoundSpace,
+  type SharedSpaceBookmark,
+} from "../shared/shared-spaces";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AccountBotState,
@@ -183,10 +191,63 @@ let groupIsolateMemory = (() => {
 let dynamicAvatarAccent = (() => {
   try { return localStorage.getItem("muse_dynamic_accent_v1") === "1"; } catch { return false; }
 })();
-let privacyPin = (() => {
-  try { return localStorage.getItem("muse_privacy_pin_v1") || ""; } catch { return ""; }
+// Privacy PIN is a display lock only (it does not encrypt account
+// data). Only a PBKDF2 hash is stored, never the PIN itself; a legacy
+// plaintext value from older builds is migrated on first unlock.
+interface PrivacyPinRecord { v: 2; salt: string; hash: string; iter: number }
+let privacyPinRecord: PrivacyPinRecord | null = (() => {
+  try {
+    const raw = localStorage.getItem("muse_privacy_pin_v2");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PrivacyPinRecord;
+    return parsed && parsed.v === 2 && parsed.salt && parsed.hash ? parsed : null;
+  } catch { return null; }
 })();
-let appLocked = Boolean(privacyPin);
+let legacyPrivacyPin = (() => {
+  try { return privacyPinRecord ? "" : localStorage.getItem("muse_privacy_pin_v1") || ""; } catch { return ""; }
+})();
+let privacyPin = Boolean(privacyPinRecord || legacyPrivacyPin);
+let appLocked = privacyPin;
+
+function bytesToB64(bytes: Uint8Array): string {
+  let bin = "";
+  bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  return btoa(bin);
+}
+function b64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function hashPrivacyPin(pin: string, salt: Uint8Array, iter: number): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations: iter }, key, 256);
+  return bytesToB64(new Uint8Array(bits));
+}
+async function savePrivacyPin(pin: string): Promise<void> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iter = 120000;
+  privacyPinRecord = { v: 2, salt: bytesToB64(salt), hash: await hashPrivacyPin(pin, salt, iter), iter };
+  legacyPrivacyPin = "";
+  privacyPin = true;
+  try {
+    localStorage.setItem("muse_privacy_pin_v2", JSON.stringify(privacyPinRecord));
+    localStorage.removeItem("muse_privacy_pin_v1");
+  } catch {}
+}
+async function verifyPrivacyPin(pin: string): Promise<boolean> {
+  if (privacyPinRecord) {
+    const got = await hashPrivacyPin(pin, b64ToBytes(privacyPinRecord.salt), privacyPinRecord.iter);
+    return got === privacyPinRecord.hash;
+  }
+  if (legacyPrivacyPin && pin === legacyPrivacyPin) {
+    await savePrivacyPin(pin);
+    return true;
+  }
+  return false;
+}
 let lockError = "";
 let lastAccentAvatarKey = "";
 let lastRenderedShellHtml = "";
@@ -536,6 +597,12 @@ type ModalState =
       content: string;
     }
   | {
+      kind: "shared_spaces";
+      urlDraft: string;
+      titleDraft: string;
+      groupId?: string | null;
+    }
+  | {
       kind: "group";
       editingId: string | null;
       name: string;
@@ -543,6 +610,8 @@ type ModalState =
       templateId?: string | null;
       workflowMode?: GroupWorkflowMode;
       sharedContext?: string;
+      memberRoles?: Record<string, string>;
+      rolesDirty?: boolean;
     }
   | {
       kind: "group_share";
@@ -910,6 +979,167 @@ const PROXY_CHECKS_STORAGE_KEY = "muse_proxy_checks_v1";
 const recentRuntimeErrors: DiagnosticsErrorEntry[] = [];
 type VideoCooldownMap = Record<string, { untilMs: number; reason?: string; markedAtMs?: number }>;
 function loadVideoCooldowns(): VideoCooldownMap { return {}; }
+
+const QUICK_GROUP_ROLES: Array<{ id: string; labelZh: string; labelEn: string; prompt: string; promptEn: string }> = [
+  { id: "none", labelZh: "不设角色（纯算力）", labelEn: "No Role (Pure Compute)", prompt: "", promptEn: "" },
+  {
+    id: "researcher",
+    labelZh: "调研员",
+    labelEn: "Researcher",
+    prompt: "负责信息检索、资料整理与事实核查，给出结构化要点",
+    promptEn: "Own information retrieval, source organization and fact-checking; return structured key points",
+  },
+  {
+    id: "writer",
+    labelZh: "策划/文案",
+    labelEn: "Writer",
+    prompt: "负责方案策划、结构拆解与自然流畅的成稿输出",
+    promptEn: "Own planning, structure breakdown and natural, polished draft output",
+  },
+  {
+    id: "engineer",
+    labelZh: "代码实现",
+    labelEn: "Engineer",
+    prompt: "负责技术方案设计、边界校验与可直接运行的代码实现",
+    promptEn: "Own technical design, edge-case validation and runnable code implementation",
+  },
+  {
+    id: "reviewer",
+    labelZh: "挑刺审核",
+    labelEn: "Reviewer",
+    prompt: "负责从反方与边界角度挑刺，找出漏洞、风险与可优化点",
+    promptEn: "Challenge from opposing and edge-case angles; find holes, risks and improvements",
+  },
+];
+
+const GROUP_STARTER_TASKS: Array<{
+  id: string;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+  promptZh: string;
+  promptEn: string;
+}> = [
+  {
+    id: "compare-research",
+    titleZh: "多角度调研对比",
+    titleEn: "Multi-Angle Research",
+    descZh: "拆分维度并行查资料，最后汇总成优缺点与避坑清单",
+    descEn: "Split research dimensions in parallel and synthesize a clear comparison",
+    promptZh: "帮我调研对比主流方案的优缺点、适用场景和避坑点，最后汇总成一份可直接落地的推荐清单：",
+    promptEn: "Compare the leading options on pros, cons, fit, and pitfalls, then synthesize an actionable recommendation list for: ",
+  },
+  {
+    id: "split-draft",
+    titleZh: "需求拆解与并行出稿",
+    titleEn: "Task Split & Parallel Draft",
+    descZh: "总指挥先拆任务，各账号认领一块并行产出，最后合并定稿",
+    descEn: "Commander splits the goal, members draft parts in parallel, then merges",
+    promptZh: "请把下面这个目标拆成可执行子任务，各自认领一块并行产出，最后由总指挥汇总成一版完整方案：",
+    promptEn: "Break this goal into clear subtasks, draft each part in parallel, and synthesize one cohesive deliverable: ",
+  },
+  {
+    id: "cross-review",
+    titleZh: "代码 / 文案交叉挑刺",
+    titleEn: "Cross-Review & Polish",
+    descZh: "不同账号分别找漏洞、补边界、给优化写法，最后合并最优版",
+    descEn: "Each member audits for gaps and edge cases, then merges the best revision",
+    promptZh: "请从不同视角审阅下面这段内容，分别指出逻辑漏洞、边界问题和改进写法，最后合并成最优版本：",
+    promptEn: "Review the content below from different angles—flag logic gaps, edge cases, and better phrasing—then merge into the best version:\n",
+  },
+];
+
+function applyGroupStarterPrompt(promptText: string): void {
+  const g = getActiveGroup();
+  if (!g) return;
+  groupDraftByGroup.set(g.id, promptText);
+  groupDraftVersionByGroup.set(g.id, (groupDraftVersionByGroup.get(g.id) || 0) + 1);
+  const input = document.getElementById("group-input") as HTMLTextAreaElement | null;
+  if (input) {
+    input.value = promptText;
+    input.focus();
+    input.setSelectionRange(promptText.length, promptText.length);
+  }
+}
+
+const SHARED_SPACES_KEY = "muse_shared_spaces_v1";
+const GROUP_BOUND_SPACES_KEY = "muse_group_bound_spaces_v1";
+
+function loadSharedSpaceBookmarks(): SharedSpaceBookmark[] {
+  try {
+    const raw = localStorage.getItem(SHARED_SPACES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSharedSpaceBookmarks(list: SharedSpaceBookmark[]): void {
+  try {
+    localStorage.setItem(SHARED_SPACES_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+function loadGroupBoundSpacesMap(): Record<string, GroupBoundSpace> {
+  try {
+    const raw = localStorage.getItem(GROUP_BOUND_SPACES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function getGroupBoundSpace(groupId: string): GroupBoundSpace | null {
+  const map = loadGroupBoundSpacesMap();
+  return map[groupId] || null;
+}
+
+function setGroupBoundSpace(groupId: string, space: GroupBoundSpace | null): void {
+  const map = loadGroupBoundSpacesMap();
+  if (space) map[groupId] = space;
+  else delete map[groupId];
+  try {
+    localStorage.setItem(GROUP_BOUND_SPACES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+async function openSharedSpacesModal(groupId: string | null = null): Promise<void> {
+  let urlDraft = "";
+  let titleDraft = "";
+  if (groupId) {
+    const bound = getGroupBoundSpace(groupId);
+    if (bound) {
+      urlDraft = bound.url;
+      titleDraft = bound.title;
+    }
+  } else if (snapshot?.activeAccountId) {
+    try {
+      const res = await api.copyActiveMuseUrl(false);
+      const norm = normalizeMuseSpaceUrl(res?.url || "");
+      if (norm) {
+        urlDraft = norm;
+        titleDraft = deriveSpaceTitle(norm);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  await openModal({
+    kind: "shared_spaces",
+    urlDraft,
+    titleDraft,
+    groupId,
+  });
+}
 
 function recordRuntimeError(source: string, message: string): void {
   recentRuntimeErrors.push({ atMs: Date.now(), source, message: String(message || "").slice(0, 500) });
@@ -1810,6 +2040,7 @@ function renderAccountsStage(): string {
             : ""
         }
         <button class="btn sm" id="btn-open-spaces" title="Open Muse Spaces">${ICO.layout} Spaces</button>
+        <button class="btn sm" id="btn-handoff-space" title="${bi("跨号打开当前页面或 Shared Space（零好友关联）", "Open current page or Shared Space in another account")}">${ICO.share} ${bi("空间接力", "Space Handoff")}</button>
         <button class="btn sm" id="btn-export-md" title="Export the current Muse chat as Markdown">${ICO.download} Export</button>
         <button class="btn sm" id="btn-refresh-cur-quota" title="Sync current account quota">${ICO.zap} Quota</button>
         <button class="icon-op" id="btn-muse-copy-url" title="Copy current page link">${ICO.link}</button>
@@ -2025,7 +2256,7 @@ function renderGroupStage(): string {
         ${
           msg.role === "assistant"
             ? `<div class="msg-foot">
-                ${msg.content ? `<button class="btn xs adopt-btn" data-adopt-msg="${esc(msg.id)}" title="${bi("采纳为下一轮共享基准上下文", "Adopt as baseline context for next round")}">★ ${bi(isAdopted ? "已采纳" : "采纳", isAdopted ? "Adopted" : "Adopt")}</button>` : ""}
+                ${msg.content ? `<button class="btn xs ghost" data-adopt-msg="${esc(msg.id)}" title="${bi("采纳为下一轮共享基准上下文", "Adopt as baseline context for next round")}">★ ${bi(isAdopted ? "已采纳" : "采纳", isAdopted ? "Adopted" : "Adopt")}</button>` : ""}
                 ${msg.content ? `<button class="btn xs ghost" data-quote-msg="${esc(msg.id)}">${ICO.quote} ${bi("引用追问", "Quote")}</button>` : ""}
                 ${msg.content ? `<button class="btn xs ghost" data-pin-msg="${esc(msg.id)}">${ICO.pin} ${bi("沉淀", "Pin")}</button>` : ""}
                 ${museAccId ? `<button class="btn xs ghost" data-open-dm-msg="${esc(museAccId)}" title="${bi("跳转到该号单聊窗口继续操作或下载产物", "Switch to this account's single chat")}">↪ ${bi("转入单聊", "Open Chat")}</button>` : ""}
@@ -2043,37 +2274,25 @@ function renderGroupStage(): string {
     `;
   };
 
-  const emptyCompareHtml = `
-        <div class="compare-empty">
-          <strong>${bi("对比视图", "Compare view")}</strong>
-          <span>${searchActive ? bi("没有匹配搜索的回复，清空搜索即可看到并排回复。", "No replies match the search. Clear the search to see replies side by side.") : bi("这一轮还没有成员回复。发送问题后，回复会并排显示在这里。", "No member replies in this round yet. Send a question and replies will appear side by side here.")}</span>
-        </div>`;
-  const compareHtml = (() => {
-    const turns = groupMessagesIntoTurns(filteredMsgs).filter(
-      (turn) => turn.userMessage || turn.replies.length > 0
-    );
-    const hasReplies = turns.some((turn) => turn.replies.length > 0);
-    if (!hasReplies) return emptyCompareHtml;
-    const banner = `
-        <div class="compare-banner">
-          <strong>${bi("对比视图 — 回复并排显示", "Compare view — replies side by side")}</strong>
-          <span>${bi("点 ★ 采纳，把该回复设为下一轮共享基准。", "Tap ★ Adopt to make a reply the shared baseline for the next round.")}</span>
-        </div>`;
-    return banner + turns.map((turn) => {
-      const cols = Math.max(1, Math.min(turn.replies.length, 3));
-      const userHtml = turn.userMessage ? renderMsgCard(turn.userMessage) : "";
-      const repliesHtml = turn.replies.length
-        ? `<div class="compare-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${turn.replies.map((msg) => renderMsgCard(msg, true)).join("")}</div>`
-        : `<div class="compare-empty"><span>${bi("等待成员回复…", "Waiting for member replies…")}</span></div>`;
-      return `<section class="compare-turn">${userHtml}${repliesHtml}</section>`;
-    }).join("");
-  })();
-
   const messagesHtml =
     g.messages.length === 0
       ? `
-        <div class="stage-empty-simple" style="max-width:660px">
-          <p style="margin-bottom:6px">${bi("在下方输入问题（支持粘贴/上传截图），可点名特定成员、使用「@Muse 自动选号」，或一键套用下方协作模板：", "Ask a question below (paste/drop images supported), @mention members, or apply a scenario template to this room:")}</p>
+        <div class="stage-empty-simple" style="max-width:720px">
+          <p style="margin-bottom:10px">${bi("默认采用「指挥官派工」：#1 成员自动拆解任务并分派给其余账号并行执行，最后汇总给你；所有协作均在独立副聊天室运行，不污染日常主聊。", "Commander mode by default: #1 splits your task, other accounts execute in parallel, and #1 synthesizes the result—all in isolated side threads.")}</p>
+          <div class="grp-starter-section">
+            <div class="grp-starter-label">${bi("一键派活试跑（点选自动填入下方输入框）", "Quick Starter Tasks (click to fill composer)")}</div>
+            <div class="grp-starter-grid">
+              ${GROUP_STARTER_TASKS.map(
+                (st) => `
+                  <button class="grp-starter-card" data-starter-prompt="${esc(isEn ? st.promptEn : st.promptZh)}">
+                    <div class="grp-starter-title">${esc(isEn ? st.titleEn : st.titleZh)}</div>
+                    <div class="grp-starter-desc">${esc(isEn ? st.descEn : st.descZh)}</div>
+                  </button>
+                `
+              ).join("")}
+            </div>
+          </div>
+          <div class="grp-starter-label" style="margin-top:12px">${bi("或一键套用专业场景模板：", "Or apply a scenario template:")}</div>
           <div class="grp-tpl-grid compact">
             ${GROUP_SCENARIO_TEMPLATES.map(
               (tpl) => `
@@ -2089,11 +2308,85 @@ function renderGroupStage(): string {
           </div>
         </div>
       `
-      : groupCompareView
-        ? compareHtml
-        : filteredMsgs.length === 0
-          ? emptyCompareHtml
-          : filteredMsgs.map((msg) => renderMsgCard(msg)).join("");
+      : g.messages
+          .map((msg) => {
+            const statusText =
+              msg.status === "queued"
+                ? bi("排队中…", "Queued…")
+                : msg.status === "sending"
+                  ? bi("发送中…", "Sending…")
+                  : msg.status === "streaming"
+                    ? bi("生成中…", "Streaming…")
+                    : msg.status === "stopped"
+                      ? bi("已停止", "Stopped")
+                      : msg.status === "needs_auth"
+                        ? bi("待授权", "Needs Auth")
+                        : msg.status === "error"
+                          ? bi("失败", "Error")
+                          : "";
+            const statusBadgeCls =
+              msg.status === "error" || msg.status === "needs_auth"
+                ? "danger"
+                : msg.status === "stopped"
+                  ? "muted"
+                  : "warn";
+            const quoteHtml = msg.quote
+              ? `<div class="msg-quote-ref">
+                   <span class="msg-quote-who">${ICO.quote} ${bi("引用", "Replying to")} ${esc(msg.quote.senderName)}</span>
+                   <span class="msg-quote-snip">${esc(msg.quote.snippet)}</span>
+                 </div>`
+              : "";
+            const attsHtml =
+              Array.isArray(msg.attachments) && msg.attachments.length > 0
+                ? `<div class="msg-att-row">
+                    ${msg.attachments
+                      .map((att, idx) =>
+                        /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(att.dataUrl)
+                          ? `<button class="msg-att-thumb" data-preview-img-msg="${esc(msg.id)}" data-preview-img-idx="${idx}" title="${esc(att.name)}">
+                               <img src="${esc(att.dataUrl)}" alt="${esc(att.name)}" />
+                             </button>`
+                          : ""
+                      )
+                      .join("")}
+                   </div>`
+                : "";
+            const bodyHtml =
+              msg.role === "assistant"
+                ? msg.content
+                  ? `<div class="msg-body rich">${renderGroupRichMarkdown(msg.content, darkNow)}</div>`
+                  : `<div class="msg-body">${esc(msg.status === "streaming" ? bi("正在等待回复…", "Waiting for reply…") : msg.status === "stopped" ? bi("已手动停止生成", "Generation stopped") : "")}</div>`
+                : msg.content
+                  ? `<div class="msg-body">${esc(msg.content)}</div>`
+                  : "";
+            return `
+              <div class="msg-card ${msg.role}">
+                <div class="msg-head">
+                  <span>${esc(msg.senderName)}</span>
+                  ${msg.stageLabel ? `<span class="badge">${esc(msg.stageLabel)}</span>` : ""}
+                  ${msg.autoRoutedChannel ? `<span class="badge ok">${bi("自动选号", "Auto")}:${esc(msg.autoRoutedChannel)}</span>` : ""}
+                  ${statusText ? `<span class="badge ${statusBadgeCls}">${statusText}</span>` : ""}
+                </div>
+                ${quoteHtml}
+                ${bodyHtml}
+                ${attsHtml}
+                ${msg.error ? `<div class="msg-err">${esc(msg.error)}</div>` : ""}
+                ${
+                  msg.role === "assistant"
+                    ? `<div class="msg-foot">
+                        ${msg.content ? `<button class="btn xs ghost" data-quote-msg="${esc(msg.id)}">${ICO.quote} ${bi("引用追问", "Quote")}</button>` : ""}
+                        ${msg.content ? `<button class="btn xs ghost" data-pin-msg="${esc(msg.id)}">${ICO.pin} ${bi("沉淀上下文", "Pin")}</button>` : ""}
+                        ${
+                          msg.status === "error" || msg.status === "needs_auth" || msg.status === "stopped"
+                            ? `<button class="btn xs" data-retry-msg="${esc(msg.id)}">${ICO.refresh} ${bi("重试", "Retry")}</button>`
+                            : ""
+                        }
+                      </div>`
+                    : ""
+                }
+              </div>
+            `;
+          })
+          .join("");
 
   return `
     <main class="stage">
@@ -2101,6 +2394,39 @@ function renderGroupStage(): string {
         <div class="subbar">
           <span class="subbar-title">${esc(g.name)}</span>
           <span class="badge muted">${g.members.length} ${bi("成员", "members")}</span>
+          ${(() => {
+            const museMembers = g.members.filter((m) => m.kind === "muse");
+            if (museMembers.length === 0) {
+              return `<span class="badge ok" title="${bi("外部 API / CLI 成员自带独立对话上下文", "External API / CLI members use isolated chat context")}">${ICO.shield} ${bi("独立上下文", "Isolated Context")}</span>`;
+            }
+            const boundSet = new Set(
+              (g.threadBindings ?? [])
+                .filter((b) => b.member?.kind === "muse" && Boolean(b.threadUrl?.trim()))
+                .map((b) => b.member.id)
+            );
+            const boundCount = museMembers.filter((m) => boundSet.has(m.id)).length;
+            const totalMuse = museMembers.length;
+            const allBound = boundCount === totalMuse;
+            const cls = allBound ? "ok" : boundCount > 0 ? "warn" : "muted";
+            const label = allBound
+              ? bi(`独立旁聊 ${boundCount}/${totalMuse} 就绪`, `Side Threads ${boundCount}/${totalMuse} Ready`)
+              : boundCount > 0
+                ? bi(`独立旁聊 ${boundCount}/${totalMuse} 已绑定`, `Side Threads ${boundCount}/${totalMuse} Bound`)
+                : bi(`独立旁聊 0/${totalMuse} 待初始化`, `Side Threads 0/${totalMuse} Pending`);
+            const detailLines = museMembers.map((m) => {
+              const acc = snapshot?.accounts.find((a) => a.id === m.id);
+              const name = acc?.alias || m.id.slice(0, 8);
+              return `${boundSet.has(m.id) ? "✓" : "○"} ${name}`;
+            });
+            const tip = `${bi("每个 Muse 成员在独立副聊天室中执行，未建好旁聊前绝不回落主聊：", "Each Muse member runs in a dedicated side thread (fail-closed, never falls back to main chat):")}\n${detailLines.join(" · ")}`;
+            return `<span class="badge ${cls}" title="${esc(tip)}">${ICO.shield} ${label}</span>`;
+          })()}
+          ${(() => {
+            const boundSpace = getGroupBoundSpace(g.id);
+            return boundSpace
+              ? `<button class="btn xs primary" id="btn-group-bind-space" title="${esc(boundSpace.url)}">${ICO.pin} ${esc(boundSpace.title)}</button>`
+              : `<button class="btn xs ghost" id="btn-group-bind-space" title="${bi("绑定一个官方 Shared Space 链接到群聊顶栏，方便各成员一键打开", "Pin an official Shared Space URL to this group")}">${ICO.layout} ${bi("绑定 Space", "Pin Space")}</button>`;
+          })()}
           <div class="spacer"></div>
           ${
             hasGenerating
@@ -2160,7 +2486,7 @@ function renderGroupStage(): string {
           ${
             g.messages.length > 0
               ? `<div class="group-search-box">
-                   <input class="group-search-input" id="group-search-input" type="search" value="${searchQueryEsc}" placeholder="${bi("搜群聊…", "Search chat…")}" />
+                   <input class="group-search-input" id="group-search-input" type="search" placeholder="${bi("搜群聊…", "Search chat…")}" />
                  </div>`
               : ""
           }
@@ -2578,7 +2904,7 @@ function renderSyncStage(): string {
 
           <div class="panel-card">
             <div class="panel-card-title">${ICO.cookie} Plain cookies backup (JSON)</div>
-            <div class="panel-card-desc">Export every account's name and cookies to a single plain JSON file, or restore accounts from such a file. Unlike the encrypted backup above, this file is not protected by a passphrase — treat it like a password and do not share it.</div>
+            <div class="panel-card-desc">Warning: this plain JSON file contains full login sessions — anyone who gets it can open your accounts. Prefer the encrypted .musebackup above; use plain JSON only when you must, and never share it.</div>
             <div class="field-row">
               <button class="btn primary" id="btn-export-all-cookies">${ICO.download} Export all cookies</button>
               <button class="btn" id="btn-import-plain-backup">${ICO.upload} Import backup</button>
@@ -2688,6 +3014,26 @@ function renderSettingsStage(): string {
             </div>
           </div>
 
+
+          <div class="panel-card">
+            <div class="panel-card-title">${bi("健康检查", "Health check")}</div>
+            <div class="panel-card-desc">${bi("每个账号的登录、额度新鲜度、代理出口与自动批准模式，一眼看清哪里卡住。", "Login, quota freshness, proxy exit and auto-approve mode per account — see at a glance what is stuck.")} ${isWinPlatform() ? "WebView2" : "WKWebView"} · Muse Switcher v${esc(snapshot.appVersion)}${upd?.hasUpdate && upd.latestVersion ? ` · ${bi("有新版本", "Update available")} v${esc(upd.latestVersion)}` : upd?.status === "up_to_date" ? ` · ${bi("已是最新", "Up to date")}` : ""}</div>
+            ${(snapshot.accounts || []).length === 0 ? `<div class="hint-text">${bi("暂无账号", "No accounts yet")}</div>` : (snapshot.accounts || []).map((acc) => {
+              const st = (snapshot?.proxyStates || []).find((x) => x.accountId === acc.id);
+              const ageMs = acc.lastSyncedAtMs ? Date.now() - acc.lastSyncedAtMs : null;
+              const quotaState = ageMs === null ? bi("额度未检查", "Quota not checked yet")
+                : ageMs > 30 * 60 * 1000 ? `${bi("额度已过期", "Quota stale")} · ${new Date(acc.lastSyncedAtMs || 0).toLocaleString()}`
+                : `${bi("额度新鲜", "Quota fresh")} · ${new Date(acc.lastSyncedAtMs || 0).toLocaleString()}`;
+              const loginState = acc.authState === "authenticated" ? bi("已登录", "Logged in")
+                : acc.authState === "logged_out" ? bi("未登录", "Logged out") : bi("登录未知", "Login unknown");
+              const proxyState = !acc.proxyUrl ? bi("直连（无代理）", "Direct (no proxy)")
+                : st ? `${st.state}${st.exitIp ? ` · ${bi("出口 IP", "Exit IP")} ${esc(st.exitIp)}` : ""} · ${esc(st.label)}`
+                : bi("代理已保存，未验证", "Proxy saved, not verified");
+              const mode = autoApproveModeOf(acc);
+              return `<div class="toggle-row"><div><strong>${esc(acc.alias)}</strong><small>${loginState} · ${quotaState}</small><small>${proxyState} · ${bi("自动批准", "Auto-approve")}: ${mode === "off" ? bi("关", "Off") : mode}</small></div></div>`;
+            }).join("")}
+          </div>
+
           <div class="panel-card">
             <div class="panel-card-title">General & keep-alive</div>
             <div class="toggle-row">
@@ -2738,10 +3084,13 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
-                <strong>Background task & authorization alerts (macOS notifications)</strong>
-                <small>Sends a system notification when a background or minimized Muse account finishes replying or is awaiting authorization — click to jump straight to that account.</small>
+                <strong>${bi("后台任务完成与授权提醒（系统桌面通知）", "Background Completion & Approval Alerts (Desktop Notification)")}</strong>
+                <small>${bi("当后台或最小化的 Muse 账号完成回复，或等待授权确认时，发送系统原生通知（支持 macOS 与 Windows）。", "Send native macOS / Windows desktop notifications when a background or minimized Muse account finishes replying or waits for approval.")}</small>
               </div>
-              <input type="checkbox" class="switch" id="set-desktop-notify" ${st.desktopNotifications !== false ? "checked" : ""} />
+              <div style="display:flex;align-items:center;gap:8px">
+                <button class="btn xs ghost" id="btn-test-desktop-notify" type="button">${bi("测试通知", "Test")}</button>
+                <input type="checkbox" class="switch" id="set-desktop-notify" ${st.desktopNotifications !== false ? "checked" : ""} />
+              </div>
             </div>
             <div class="toggle-row">
               <div>
@@ -3384,6 +3733,101 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "shared_spaces") {
+    const bookmarks = loadSharedSpaceBookmarks();
+    const accounts = snapshot.accounts;
+    const boundForGroup = modal.groupId ? getGroupBoundSpace(modal.groupId) : null;
+    return `
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="modal-box" style="width:620px">
+          <div class="modal-head">
+            <span>${modal.groupId ? bi("群聊共享 Space 白板与跨号接力", "Group Shared Space & Account Handoff") : bi("Shared Spaces 跨号接力与收藏", "Shared Spaces Cross-Account Handoff")}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="space-safety-note">
+              ${ICO.shield} ${bi("直接通过 Shared Space 链接在目标账号独立容器内打开，无需通过官方 Muse Network 互加好友，避免多号社交图谱关联。", "Opens Shared Space links directly inside any account's isolated container—no Muse Network friend linking required.")}
+            </div>
+            <div class="field">
+              <label>${bi("Muse Space / 页面链接（仅支持 https://muse.ai）", "Muse Space / Page URL (https://muse.ai only)")}</label>
+              <input id="m-space-url" class="input" placeholder="https://muse.ai/spaces/..." value="${esc(modal.urlDraft)}" />
+            </div>
+            <div class="field">
+              <label>${bi("空间备注名（可选）", "Space Label (optional)")}</label>
+              <div style="display:flex;gap:8px">
+                <input id="m-space-title" class="input" style="flex:1" placeholder="${bi("例如：产品发布看板 / 旅行行程 Space", "e.g. Launch Roadmap / Trip Space")}" value="${esc(modal.titleDraft)}" />
+                <button class="btn sm" id="btn-save-space-bookmark">${ICO.pin} ${bi("收藏空间", "Bookmark")}</button>
+                ${
+                  modal.groupId
+                    ? `<button class="btn sm primary" id="btn-bind-group-space">${bi("钉到本群", "Pin to Group")}</button>`
+                    : ""
+                }
+                ${
+                  modal.groupId && boundForGroup
+                    ? `<button class="btn sm danger-btn" id="btn-unbind-group-space">${bi("解绑", "Unpin")}</button>`
+                    : ""
+                }
+              </div>
+            </div>
+            <div class="field">
+              <label>${bi("一键在以下账号的隔离容器内打开上方链接", "Open the URL above in any account container")}</label>
+              <div class="space-acc-chips">
+                ${
+                  accounts.length === 0
+                    ? `<span class="hint-text">${bi("暂无账号", "No accounts yet")}</span>`
+                    : accounts
+                        .map((a) => {
+                          const rem = a.quotaPercent != null ? ` · ${a.quotaPercent}%` : "";
+                          return `<button type="button" class="chip ${a.id === snapshot!.activeAccountId ? "active" : ""}" data-handoff-draft-acc="${esc(a.id)}">${esc(a.alias)}${rem}</button>`;
+                        })
+                        .join("")
+                }
+              </div>
+            </div>
+            <div class="field">
+              <label>${bi(`已收藏的共享空间（${bookmarks.length}）`, `Saved Shared Spaces (${bookmarks.length})`)}</label>
+              <div class="space-bookmark-list">
+                ${
+                  bookmarks.length === 0
+                    ? `<div class="hint-text">${bi("暂无收藏。打开任意 Muse Shared Space 后点顶栏「空间接力」即可一键收藏并跨号切换。", "No saved spaces yet. Open any Muse Shared Space and click Space Handoff to bookmark it.")}</div>`
+                    : bookmarks
+                        .map(
+                          (bm) => `
+                            <div class="space-bookmark-item">
+                              <div class="space-bookmark-head">
+                                <strong class="space-bookmark-title">${esc(bm.title)}</strong>
+                                <span class="space-bookmark-url">${esc(bm.url.replace(/^https?:\/\//, ""))}</span>
+                                <button type="button" class="icon-op" data-del-space-id="${esc(bm.id)}" title="${bi("移除收藏", "Remove")}">${ICO.close}</button>
+                              </div>
+                              <div class="space-acc-chips">
+                                ${accounts
+                                  .map(
+                                    (a) =>
+                                      `<button type="button" class="chip xs" data-open-space-acc="${esc(a.id)}" data-open-space-url="${esc(bm.url)}">↗ ${esc(a.alias)}</button>`
+                                  )
+                                  .join("")}
+                                ${
+                                  modal!.kind === "shared_spaces" && modal!.groupId
+                                    ? `<button type="button" class="chip xs active" data-pick-group-space-url="${esc(bm.url)}" data-pick-group-space-title="${esc(bm.title)}">${ICO.pin} ${bi("钉到本群", "Pin")}</button>`
+                                    : ""
+                                }
+                              </div>
+                            </div>
+                          `
+                        )
+                        .join("")
+                }
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (modal.kind === "group") {
     const isEn = resolveLang(languagePref) !== "zh-CN"; // id-ID uses English, DOM pass translates
     const allCandidates: Array<{ key: MemberKey; label: string; tag: string }> = [
@@ -3444,20 +3888,34 @@ function renderModal(): string {
                           const mid = memberId(c.key);
                           const orderIdx = modal!.kind === "group" ? modal!.members.findIndex((m) => memberId(m) === mid) : -1;
                           const checked = orderIdx >= 0;
+                          const curRole = modal!.kind === "group" ? (modal!.memberRoles?.[mid] || "") : "";
                           return `
-                            <label class="member-check-item ${orderIdx === 0 ? "is-commander" : ""}">
-                              <input type="checkbox" data-grp-member="${esc(mid)}" ${checked ? "checked" : ""} />
-                              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.label)}</span>
-                              <span class="badge muted">${c.tag}</span>
+                            <div class="member-check-block ${orderIdx === 0 ? "is-commander" : ""}">
+                              <label class="member-check-item ${orderIdx === 0 ? "is-commander" : ""}">
+                                <input type="checkbox" data-grp-member="${esc(mid)}" ${checked ? "checked" : ""} />
+                                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.label)}</span>
+                                <span class="badge muted">${c.tag}</span>
+                                ${
+                                  orderIdx === 0
+                                    ? `<span class="badge member-order-badge">#1 ${bi("指挥官", "Commander")}</span>`
+                                    : checked
+                                      ? `<span class="badge muted member-order-badge">#${orderIdx + 1}</span>
+                                         <button type="button" class="btn xs ghost member-promote-btn" data-promote-member="${esc(mid)}" title="${bi("设为第 1 位（总指挥官）", "Set as #1 Commander")}">${bi("设为指挥", "Make #1")}</button>`
+                                      : ""
+                                }
+                              </label>
                               ${
-                                orderIdx === 0
-                                  ? `<span class="badge member-order-badge">#1 ${bi("指挥官", "Commander")}</span>`
-                                  : checked
-                                    ? `<span class="badge muted member-order-badge">#${orderIdx + 1}</span>
-                                       <button type="button" class="btn xs ghost member-promote-btn" data-promote-member="${esc(mid)}" title="${bi("设为第 1 位（总指挥官）", "Set as #1 Commander")}">${bi("设为指挥", "Make #1")}</button>`
-                                    : ""
+                                checked
+                                  ? `<div class="member-quick-roles">
+                                       ${QUICK_GROUP_ROLES.map((qr) => {
+                                         const roleVal = isEn ? qr.promptEn : qr.prompt;
+                                         const active = roleVal === "" ? curRole.trim() === "" : curRole.trim() === roleVal || curRole.trim() === qr.prompt;
+                                         return `<button type="button" class="chip xs ${active ? "active" : ""}" data-quick-role="${esc(mid)}" data-role-val="${esc(roleVal)}">${esc(isEn ? qr.labelEn : qr.labelZh)}</button>`;
+                                       }).join("")}
+                                     </div>`
+                                  : ""
                               }
-                            </label>
+                            </div>
                           `;
                         })
                         .join("")
@@ -4126,7 +4584,8 @@ function render(): void {
     root.innerHTML = renderLockScreen();
     const inp = document.getElementById("lock-pin-input") as HTMLInputElement | null;
     const tryUnlock = () => {
-      if ((inp?.value || "").trim() === privacyPin) {
+      void verifyPrivacyPin((inp?.value || "").trim()).then((ok) => {
+      if (ok) {
         appLocked = false;
         lockError = "";
         void api.setModalOpen(Boolean(modal));
@@ -4135,6 +4594,7 @@ function render(): void {
         lockError = t("lockWrong", languagePref);
         render();
       }
+      });
     };
     document.getElementById("btn-unlock-pin")?.addEventListener("click", tryUnlock);
     inp?.addEventListener("keydown", (e) => {
@@ -4316,14 +4776,22 @@ function openCreateGroupModal(template?: GroupScenarioTemplate): Promise<void> {
       id: e.id,
     })) || []),
   ].slice(0, template ? 3 : 2);
+  const initialRoles: Record<string, string> = {};
+  if (template) {
+    for (const r of applyGroupTemplateToMembers(template, defaultMembers, groupTemplateLang())) {
+      initialRoles[memberId(r.member)] = r.role;
+    }
+  }
   return openModal({
     kind: "group",
     editingId: null,
     name: template ? (isEn ? template.nameEn : template.nameZh) : "",
     members: defaultMembers,
     templateId: template?.id || null,
-    workflowMode: template?.workflowMode,
+    workflowMode: template?.workflowMode || "commander",
     sharedContext: template ? templateSharedContext(template, groupTemplateLang()) : undefined,
+    memberRoles: initialRoles,
+    rolesDirty: false,
   });
 }
 
@@ -4402,6 +4870,12 @@ function openNewSkillModal(): Promise<void> {
 }
 
 function bindGroupFeedEvents(): void {
+  document.querySelectorAll<HTMLElement>("[data-starter-prompt]").forEach((el) => {
+    el.onclick = () => {
+      const text = el.dataset.starterPrompt || "";
+      if (text) applyGroupStarterPrompt(text);
+    };
+  });
   document.querySelectorAll<HTMLElement>("[data-apply-live-tpl]").forEach((el) => {
     el.onclick = () => {
       const g = getActiveGroup();
@@ -4899,8 +5373,13 @@ function bindEvents(): void {
     void openModal({ kind: "pin_setup", pin1: "", pin2: "", error: "" });
   });
   document.getElementById("btn-clear-pin")?.addEventListener("click", () => {
-    privacyPin = "";
-    try { localStorage.removeItem("muse_privacy_pin_v1"); } catch {}
+    privacyPin = false;
+    privacyPinRecord = null;
+    legacyPrivacyPin = "";
+    try {
+      localStorage.removeItem("muse_privacy_pin_v1");
+      localStorage.removeItem("muse_privacy_pin_v2");
+    } catch {}
     showToast(bi("已关闭应用隐私锁", "Privacy PIN lock disabled"));
     render();
   });
@@ -4920,10 +5399,10 @@ function bindEvents(): void {
       render();
       return;
     }
-    privacyPin = p1;
-    try { localStorage.setItem("muse_privacy_pin_v1", p1); } catch {}
-    void openModal(null);
-    showToast(bi("隐私 PIN 码已保存", "Privacy PIN saved"));
+    void savePrivacyPin(p1).then(() => {
+      void openModal(null);
+      showToast(bi("隐私 PIN 码已保存", "Privacy PIN saved"));
+    });
   });
 
   document.getElementById("set-dynamic-accent")?.addEventListener("change", (e) => {
@@ -5182,6 +5661,13 @@ function bindEvents(): void {
   document.getElementById("btn-open-spaces")?.addEventListener("click", () => {
     if (snapshot?.activeAccountId) void runAction(() => api.openMuseSpaces(snapshot!.activeAccountId!));
   });
+  document.getElementById("btn-handoff-space")?.addEventListener("click", () => {
+    void openSharedSpacesModal(null);
+  });
+  document.getElementById("btn-group-bind-space")?.addEventListener("click", () => {
+    const g = getActiveGroup();
+    if (g) void openSharedSpacesModal(g.id);
+  });
   document.getElementById("btn-export-md")?.addEventListener("click", () => {
     void runAction(() => api.exportActiveConversation());
   });
@@ -5213,6 +5699,12 @@ function bindEvents(): void {
     el.onclick = () => {
       const tpl = GROUP_SCENARIO_TEMPLATES.find((t) => t.id === el.dataset.emptyTpl);
       void openCreateGroupModal(tpl);
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-starter-prompt]").forEach((el) => {
+    el.onclick = () => {
+      const text = el.dataset.starterPrompt || "";
+      if (text) applyGroupStarterPrompt(text);
     };
   });
   document.querySelectorAll<HTMLElement>("[data-apply-live-tpl]").forEach((el) => {
@@ -5260,11 +5752,15 @@ function bindEvents(): void {
     el.onclick = () => {
       const g = snapshot?.groupChats.find((x) => x.id === el.dataset.editGroup);
       if (!g) return;
+      const rolesMap: Record<string, string> = {};
+      for (const r of g.memberRoles) rolesMap[memberId(r.member)] = r.role;
       void openModal({
         kind: "group",
         editingId: g.id,
         name: g.name,
         members: [...g.members],
+        memberRoles: rolesMap,
+        rolesDirty: false,
       });
     };
   });
@@ -5281,6 +5777,7 @@ function bindEvents(): void {
       groupCompressingCountByGroup.delete(gid);
       groupQuoteByGroup.delete(gid);
       groupRoundsByGroup.delete(gid);
+      setGroupBoundSpace(gid, null);
       selectedGroupTargets = [];
       selectedAutoChannels = [];
       void runAction(() => api.deleteGroupChat(gid));
@@ -5991,6 +6488,16 @@ function bindEvents(): void {
       api.updateSettings({ desktopNotifications: (e.target as HTMLInputElement).checked })
     );
   });
+  document.getElementById("btn-test-desktop-notify")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const res = await api.sendTestNotification();
+      if (res?.ok) {
+        showToast(bi("已发送测试系统通知，请留意系统通知中心", "Test desktop notification sent"));
+      } else {
+        showToast(res?.error || bi("发送测试通知失败，请检查系统通知权限", "Failed to send test notification"));
+      }
+    });
+  });
   document.getElementById("set-tray")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ minimizeToTray: (e.target as HTMLInputElement).checked }));
   });
@@ -6449,6 +6956,103 @@ function bindEvents(): void {
     });
   }
 
+  if (modal?.kind === "shared_spaces") {
+    const m = modal;
+    const readDraft = () => {
+      const urlEl = document.getElementById("m-space-url") as HTMLInputElement | null;
+      const titleEl = document.getElementById("m-space-title") as HTMLInputElement | null;
+      if (urlEl) m.urlDraft = urlEl.value;
+      if (titleEl) m.titleDraft = titleEl.value;
+    };
+    document.getElementById("btn-save-space-bookmark")?.addEventListener("click", () => {
+      readDraft();
+      const norm = normalizeMuseSpaceUrl(m.urlDraft);
+      if (!norm) {
+        showToast(bi("请输入有效的 https://muse.ai 链接", "Please enter a valid https://muse.ai URL"), true);
+        return;
+      }
+      const next = upsertSharedSpaceBookmark(loadSharedSpaceBookmarks(), {
+        url: norm,
+        title: m.titleDraft,
+        sourceAccountId: snapshot?.activeAccountId || undefined,
+      });
+      saveSharedSpaceBookmarks(next);
+      m.urlDraft = norm;
+      m.titleDraft = deriveSpaceTitle(norm, m.titleDraft);
+      showToast(bi("已收藏到共享空间列表", "Saved to Shared Spaces"));
+      render();
+    });
+    document.getElementById("btn-bind-group-space")?.addEventListener("click", () => {
+      readDraft();
+      if (!m.groupId) return;
+      const norm = normalizeMuseSpaceUrl(m.urlDraft);
+      if (!norm) {
+        showToast(bi("请输入有效的 https://muse.ai 链接", "Please enter a valid https://muse.ai URL"), true);
+        return;
+      }
+      const title = deriveSpaceTitle(norm, m.titleDraft);
+      setGroupBoundSpace(m.groupId, { title, url: norm, updatedAtMs: Date.now() });
+      saveSharedSpaceBookmarks(
+        upsertSharedSpaceBookmark(loadSharedSpaceBookmarks(), {
+          url: norm,
+          title,
+          sourceAccountId: snapshot?.activeAccountId || undefined,
+        })
+      );
+      showToast(bi(`已将「${title}」钉到群聊顶栏`, `Pinned "${title}" to group`));
+      void openModal(null);
+    });
+    document.getElementById("btn-unbind-group-space")?.addEventListener("click", () => {
+      if (!m.groupId) return;
+      setGroupBoundSpace(m.groupId, null);
+      showToast(bi("已解除群聊共享空间绑定", "Unpinned group Shared Space"));
+      void openModal(null);
+    });
+    document.querySelectorAll<HTMLElement>("[data-handoff-draft-acc]").forEach((btn) => {
+      btn.onclick = () => {
+        readDraft();
+        const accId = btn.dataset.handoffDraftAcc!;
+        const norm = normalizeMuseSpaceUrl(m.urlDraft);
+        if (!norm) {
+          showToast(bi("请先填入有效的 https://muse.ai 链接", "Enter a valid https://muse.ai URL first"), true);
+          return;
+        }
+        void runAction(async () => {
+          await api.openAccountUrl(accId, norm);
+          await openModal(null);
+        }, bi("已在目标账号隔离容器内打开空间", "Opened space in target account"));
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-open-space-acc]").forEach((btn) => {
+      btn.onclick = () => {
+        const accId = btn.dataset.openSpaceAcc!;
+        const url = btn.dataset.openSpaceUrl!;
+        void runAction(async () => {
+          await api.openAccountUrl(accId, url);
+          await openModal(null);
+        }, bi("已在目标账号隔离容器内打开空间", "Opened space in target account"));
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-pick-group-space-url]").forEach((btn) => {
+      btn.onclick = () => {
+        if (!m.groupId) return;
+        const url = btn.dataset.pickGroupSpaceUrl!;
+        const title = btn.dataset.pickGroupSpaceTitle || deriveSpaceTitle(url);
+        setGroupBoundSpace(m.groupId, { title, url, updatedAtMs: Date.now() });
+        showToast(bi(`已将「${title}」钉到群聊顶栏`, `Pinned "${title}" to group`));
+        void openModal(null);
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-del-space-id]").forEach((btn) => {
+      btn.onclick = () => {
+        readDraft();
+        const next = removeSharedSpaceBookmark(loadSharedSpaceBookmarks(), btn.dataset.delSpaceId!);
+        saveSharedSpaceBookmarks(next);
+        render();
+      };
+    });
+  }
+
   if (modal?.kind === "group") {
     const m = modal;
     const syncOrderedMembers = (): MemberKey[] => {
@@ -6480,6 +7084,18 @@ function bindEvents(): void {
         render();
       };
     });
+    document.querySelectorAll<HTMLElement>("[data-quick-role]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        syncNameDraft();
+        const mid = btn.dataset.quickRole!;
+        const roleVal = btn.dataset.roleVal ?? "";
+        m.memberRoles = { ...(m.memberRoles || {}), [mid]: roleVal };
+        m.rolesDirty = true;
+        render();
+      };
+    });
     document.querySelectorAll<HTMLElement>("[data-modal-tpl]").forEach((el) => {
       el.onclick = () => {
         const tpl = GROUP_SCENARIO_TEMPLATES.find((t) => t.id === el.dataset.modalTpl);
@@ -6489,14 +7105,21 @@ function bindEvents(): void {
         m.members = syncOrderedMembers();
         if (m.templateId === tpl.id) {
           m.templateId = null;
-          m.workflowMode = undefined;
+          m.workflowMode = "commander";
           m.sharedContext = undefined;
+          m.memberRoles = {};
         } else {
           m.templateId = tpl.id;
           m.name = isEn ? tpl.nameEn : tpl.nameZh;
           m.workflowMode = tpl.workflowMode;
           m.sharedContext = templateSharedContext(tpl, groupTemplateLang());
+          const mapped: Record<string, string> = {};
+          for (const r of applyGroupTemplateToMembers(tpl, m.members, groupTemplateLang())) {
+            mapped[memberId(r.member)] = r.role;
+          }
+          m.memberRoles = mapped;
         }
+        m.rolesDirty = true;
         render();
       };
     });
@@ -6506,23 +7129,48 @@ function bindEvents(): void {
       const tpl = m.templateId
         ? GROUP_SCENARIO_TEMPLATES.find((t) => t.id === m.templateId) || null
         : null;
+      const customRoles = members
+        .map((member) => ({
+          member,
+          role: (m.memberRoles?.[memberId(member)] || "").trim(),
+        }))
+        .filter((r) => r.role.length > 0);
       void runAction(async () => {
         if (m.editingId) {
+          const existing = snapshot?.groupChats.find((x) => x.id === m.editingId);
           await api.updateGroupChat(m.editingId, name, members);
+          if (m.rolesDirty && existing) {
+            await api.updateGroupKnowledge({
+              groupId: m.editingId,
+              sharedContext: existing.sharedContext,
+              sharedSkills: existing.sharedSkills,
+              memberRoles: customRoles,
+            });
+          }
         } else {
           selectedGroupTargets = [];
           selectedAutoChannels = [];
           const nextSnap = await api.createGroupChat(name, members);
-          if (tpl) {
-            const newId =
-              nextSnap.activeGroupId || nextSnap.groupChats[nextSnap.groupChats.length - 1]?.id;
-            if (newId) {
+          const newId =
+            nextSnap.activeGroupId || nextSnap.groupChats[nextSnap.groupChats.length - 1]?.id;
+          if (newId) {
+            if (tpl) {
               await api.updateGroupWorkflow(newId, tpl.workflowMode, 2);
               await api.updateGroupKnowledge({
                 groupId: newId,
                 sharedContext: templateSharedContext(tpl, groupTemplateLang()),
                 sharedSkills: [],
-                memberRoles: applyGroupTemplateToMembers(tpl, members, groupTemplateLang()),
+                memberRoles:
+                  customRoles.length > 0 || m.rolesDirty
+                    ? customRoles
+                    : applyGroupTemplateToMembers(tpl, members, groupTemplateLang()),
+              });
+            } else if (customRoles.length > 0) {
+              await api.updateGroupKnowledge({
+                groupId: newId,
+                sharedContext: "",
+                sharedSkills: [],
+                memberRoles: customRoles,
               });
             }
           }

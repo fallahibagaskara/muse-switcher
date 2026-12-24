@@ -295,6 +295,14 @@ final class WebViewManager: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Floating quote-reply pill (upstream cd98a53, touch-adapted):
+        // independent of auto-approve — every account gets it. The
+        // script itself refuses non-muse.ai / non-https pages.
+        config.userContentController.addUserScript(WKUserScript(
+            source: QuoteReplyScript.source,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = Self.desktopUserAgent
@@ -1204,6 +1212,9 @@ enum AutoApproveScript {
 // window.__museAutoApproveFull live when the user changes the mode.
 // Identical script on iOS (embedded in WebViewManager.swift) and
 // Android (assets/auto-approve.js); keep the two copies in sync.
+// zh-TW approval/safety terms ported from upstream 9a75603 (desktop
+// v2.3): exact one-time labels only — 始終允許/總是允許/一律允許 are
+// detection/manual labels, never clickable, like "Always allow".
 (() => {
   try {
     if (location.protocol !== 'https:') return;
@@ -1223,7 +1234,7 @@ enum AutoApproveScript {
     // - muse.ai top frame only;
     // - the button label is exactly a one-time "Allow" / "Approve", or
     //   exactly a publish action ("Post photo", "Post carousel",
-    //   "Publish now", "Share", "Upload", 发布/发帖/上传/分享...) or an
+    //   "Publish now", "Share", "Upload", 发布/发帖/上传/分享, 發布/發文/上傳...) or an
     //   archive action ("Archive", "Archive items", 归档/封存...) on a
     //   card that clearly asks approval for that action (paired
     //   "Don't post"/"Don't archive"-style negative, approval wording,
@@ -1294,16 +1305,16 @@ enum AutoApproveScript {
     // a card/bar/manual sheet/draft on it), because a hidden
     // webview's live updates can be throttled and its DOM goes
     // stale — the new task simply never appears on it.
-    const HARD_DANGER_RE = /注销|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|邀请|停用|封禁|格式化|覆盖|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|share with|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
+    const HARD_DANGER_RE = /注销|註銷|退出登录|退出登入|登出|退出账户|退出帳戶|确认退出|確認登出|支付|付款|购买|購買|订阅|訂閱|充值|儲值|转账|轉帳|密码|密碼|更改邮箱|更改信箱|邀请|邀請|停用|封禁|删除账号|刪除帳號|永久删除|永久刪除|额度恢复后自动生成|額度恢復後自動產生|格式化|覆盖|覆寫|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|share with|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
     // Sending to a PERSON stays manual in Filtered, even inside a
     // publish task description.
-    const SEND_PERSON_RE = /发送邮件|发送消息|send (?:an? )?(?:email|message|sms|text message|dm|direct message)\b|\bemail to\b|\bmessage to\b|\bdirect message\b/i;
+    const SEND_PERSON_RE = /发送邮件|發送郵件|傳送郵件|傳送電子郵件|发送消息|發送訊息|傳送訊息|共享给.{0,12}(?:好友|联系人|聯絡人|同事|家人|对方|對方)|共享給.{0,12}(?:好友|聯絡人|同事|家人|對方)|发送给.{0,12}(?:好友|联系人|聯絡人|同事|家人|对方|對方)|傳送給.{0,12}(?:好友|聯絡人|同事|家人|對方)|网络邀请|網路邀請|好友邀请|好友邀請|对外共享|對外共享|对外发送|對外發送|外部联系人|外部聯絡人|send (?:an? )?(?:email|message|sms|text message|dm|direct message)\b|\bemail to\b|\bmessage to\b|\bdirect message\b/i;
     // Messaging platforms: a card about them is manual unless it is
     // publishing/posting content there (channel post etc.).
     const PLATFORM_SEND_RE = /\bwhatsapp\b|\btelegram\b/i;
-    const DELETE_RE = /删除|移除|清空|\bdelete\b|\bremove\b|\berase\b|\bwipe\b|\btrash\b|\bpurge\b|\bdestroy\b/i;
+    const DELETE_RE = /删除|刪除|移除|清空|清除|重置|重設|销毁|銷毀|\bdelete\b|\bremove\b|\berase\b|\bwipe\b|\btrash\b|\bpurge\b|\bdestroy\b/i;
     // Content publishing is the job these accounts run; never danger.
-    const PUBLISH_RE = /发布|上传|帖子|发帖|\bpublish(?:ing|ed)?\b|\bpost(?:ing|ed)?\b|\bposts\b|\bupload(?:ing|ed|s)?\b|\bschedul(?:e|ing|ed)\b|media[_ ]uploads?|posts[_ ]create/i;
+    const PUBLISH_RE = /发布|發布|上传|上傳|帖子|貼文|发帖|發文|\bpublish(?:ing|ed)?\b|\bpost(?:ing|ed)?\b|\bposts\b|\bupload(?:ing|ed|s)?\b|\bschedul(?:e|ing|ed)\b|media[_ ]uploads?|posts[_ ]create/i;
     // Publish-action approval cards ("Allow Strider to post this photo
     // on Instagram?" [Post photo] [Don't post]) label the affirmative
     // with the action, not "Allow". A publish label is only clickable
@@ -1312,7 +1323,7 @@ enum AutoApproveScript {
     // justification) is publish/post/share/upload context — PUBLISH_RE
     // above deliberately stays share-free for the danger check, so
     // this context test has its own regex including share/分享.
-    const PUBLISH_CONTEXT_RE = /发布|发帖|上传|分享|帖子|\bpublish(?:ing|ed)?\b|\bpost(?:ing|ed|s)?\b|\bupload(?:ing|ed|s)?\b|\bshar(?:e|ing|ed)\b/i;
+    const PUBLISH_CONTEXT_RE = /发布|發布|发帖|發文|上传|上傳|分享|帖子|貼文|\bpublish(?:ing|ed)?\b|\bpost(?:ing|ed|s)?\b|\bupload(?:ing|ed|s)?\b|\bshar(?:e|ing|ed)\b/i;
     const ALLOW_TO_PUBLISH_RE = /\ballow\s+.{0,40}?\bto\s+(?:post|publish|share|upload)\b/i;
     // Archive-action cards ("Allow X to archive these items?"
     // [Archive Items] [Don't archive]) get the same treatment with
@@ -1321,39 +1332,39 @@ enum AutoApproveScript {
     // does NOT qualify, so a regular in-app archive confirmation
     // dialog (Archive/Cancel, no approval wording) stays manual.
     const ARCHIVE_CONTEXT_RE = /归档|封存|\barchiv(?:e|es|ed|ing)\b/i;
-    const ARCHIVE_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:归档|封存)|需要你的允许|需要您的允许|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+    const ARCHIVE_PROMPT_RE = /授权|授權|审批|審批|核可|权限|權限|批准|请求允许|請求允許|請求核可|请求执行|請求執行|(?:允许|允許|核可)[^，。！？]{0,24}(?:归档|封存)|需要你的允许|需要您的允许|需要你的允許|需要您的允許|需要你的核可|需要您的核可|等待确认|等待確認|等待核可|待确认|待確認|待批准|待核可|是否(?:允许|允許|批准|核可|授权|授權|同意)|要允许|要允許|要核可|你的助手想要|你的助理想要|助手想要|助理想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
     // A card whose main purpose is deleting: the request itself says
     // "allow X to delete/remove ...", or the MCP tool name is a delete
     // tool (files_delete, delete_file, ...). A delete word buried in a
     // publish/upload task description matches neither.
     const DELETE_PRIMARY_RE = /\ballow\s+.{0,40}?\bto\s+(?:delete|remove|erase|wipe|trash|purge|destroy)\b|(?:^|[\s:：])(?:delete|remove|erase|wipe|trash|purge)_[a-z]|[a-z]_(?:delete|remove|erase|wipe|trash|purge)(?:\b|_)/i;
-    const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
+    const PROMPT_RE = /授权|授權|审批|審批|核可|权限|權限|批准|请求允许|請求允許|請求核可|请求执行|請求執行|需要你的允许|需要您的允许|需要你的允許|需要您的允許|需要你的核可|需要您的核可|需要确认|需要確認|需要核可|等待确认|等待確認|等待核可|待确认|待確認|待批准|待核可|是否(?:允许|允許|批准|核可|授权|授權|同意|继续|繼續|运行|運行|执行|執行)|要允许|要允許|要核可|(?:允许|允許|核可)\s*muse|(?:允许|允許|核可).{0,24}(?:打开|開啟|连接|連線|連結|访问|存取|造訪|执行|執行|运行|運行|读取|讀取|写入|寫入|调用|呼叫|发送|發送|傳送|创建|建立|修改|使用)|直接连接|直接連線|始终允许|始終允許|总是允许|總是允許|一律允許|全部允许|全部允許|运行命令|運行指令|执行命令|執行命令|執行指令|调用工具|呼叫工具|你的助手想要|你的助理想要|助手想要|助理想要|访问网站|存取網站|造訪網站|打开网站|開啟網站|允许访问|允許存取|浏览网页|瀏覽網頁|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
     // Publish cards use a stricter prompt: bare "confirm" does not
     // qualify, so a regular "Confirm share?" dialog stays manual.
-    const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:发布|发帖|上传|分享)|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+    const PUBLISH_PROMPT_RE = /授权|授權|审批|審批|核可|权限|權限|批准|请求允许|請求允許|請求核可|请求执行|請求執行|(?:允许|允許|核可)[^，。！？]{0,24}(?:发布|發布|发帖|發文|上传|上傳|分享)|需要你的允许|需要您的允许|需要你的允許|需要您的允許|需要你的核可|需要您的核可|(?:需要确认|需要確認|需要核可)(?:发布|發布|分享|上传|上傳|发帖|發文)|等待确认|等待確認|等待核可|待确认|待確認|待批准|待核可|是否(?:允许|允許|批准|核可|授权|授權|同意|继续|繼續|发布|發布|分享|上传|上傳|发帖|發文)|(?:确认|確認)(?:发布|發布|分享|上传|上傳|发帖|發文)|要允许|要允許|要核可|你的助手想要|你的助理想要|助手想要|助理想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
     // Clickable labels, exact match only: one-time allow/approve, plus
     // publish actions (clickable ONLY inside a vetted publish-approval
     // card, see vetApprovalScope). "Always allow" is absent on purpose
     // and stays manual in Full too; "Send" is absent too.
-    const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
+    const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允許|允许一次|允許一次|仅允许一次|僅允許一次|本次允许|本次允許|本次核可|批准|核可)$/i;
     // Closed verb x noun set, exact match: Post/Publish/Share/Upload
     // + carousel/story/reel/thread/tweet/photo(s)/video(s)/image(s),
     // plus the bare/now forms and Mandarin equivalents. No substring
     // or platform-suffix forms ("Post to Instagram" stays manual).
-    const PUBLISH_BTN_RE = /^(?:post|post now|publish|publish now|publish post|share|share now|upload|upload now|(?:post|publish|share|upload) (?:carousel|story|reel|thread|tweet|photo|photos|video|videos|image|images)|发布|立即发布|发帖|上传|分享|(?:发布|上传|分享)(?:轮播图|轮播|快拍|故事|短视频|推文|图片|照片|视频)|发(?:推文|快拍|轮播图))$/i;
+    const PUBLISH_BTN_RE = /^(?:post|post now|publish|publish now|publish post|share|share now|upload|upload now|(?:post|publish|share|upload) (?:carousel|story|reel|thread|tweet|photo|photos|video|videos|image|images)|发布|發布|立即发布|立即發布|发帖|發文|上传|上傳|分享|(?:发布|發布|上传|上傳|分享)(?:轮播图|輪播圖|轮播|輪播|快拍|限時動態|故事|短视频|短影片|推文|图片|圖片|照片|视频|影片)|发(?:推文|快拍|轮播图)|發(?:推文|限時動態|輪播圖))$/i;
     // Archive labels, exact match only, clickable ONLY inside a
     // vetted archive-approval card (see vetApprovalScope); a bare
     // Archive button in the regular UI never qualifies.
-    const ARCHIVE_BTN_RE = /^(?:archive(?: (?:item|items|post|posts|photo|photos|video|videos|story|stories|reel|reels|carousel|thread|tweet|image|images|media))?|(?:归档|封存)(?:帖子|图片|照片|视频|项目|内容|快拍|短视频|轮播图)?)$/i;
+    const ARCHIVE_BTN_RE = /^(?:archive(?: (?:item|items|post|posts|photo|photos|video|videos|story|stories|reel|reels|carousel|thread|tweet|image|images|media))?|(?:归档|封存)(?:帖子|貼文|图片|圖片|照片|视频|影片|项目|項目|内容|內容|快拍|限時動態|短视频|短影片|轮播图|輪播圖)?)$/i;
     // Detection-only labels (pending-approval badge): broader on purpose.
     // Nothing in this list is ever auto-clicked unless it also matches
     // SINGLE_APPROVE_BTN_RE above (publish labels are detected via
     // PUBLISH_BTN_RE + publish context instead, never via this list).
-    const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
+    const APPROVE_BTN_RE = /^(?:(?:允许|允許|本次允许|本次允許|本次核可|仅允许一次|僅允許一次|始终允许|始終允許|总是允许|總是允許|全部允许|全部允許|永久允许|永久允許|永遠允許|一直允许|一直允許|一律允许|一律允許|批准|核可|始终批准|始終核可|總是核可|确认|確認)[^，。！？]{0,18}|同意(?:并继续|並繼續)?|(?:确认|確認)(?:授权|授權|允许|允許|核可)|(?:继续|繼續)(?:执行|執行)|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
     // Paired negatives, including the publish-card forms ("Don't post"
     // and friends). A negative alone never clicks anything; it only
     // completes the approval-card shape vetApprovalScope requires.
-    const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|不发布|不要发布|不发帖|不要发帖|不上传|不要上传|不分享|不要分享|不归档|不要归档|不封存|不要封存|deny|decline|reject|don['’]t allow|do not allow|don['’]t post|do not post|don['’]t publish|do not publish|don['’]t share|do not share|don['’]t upload|do not upload|don['’]t archive|do not archive|keep|keep item|keep items|keep post|keep posts|not now|cancel|never)$/i;
+    const REJECT_BTN_RE = /^(?:拒绝|拒絕|不允许|不允許|不批准|不核可|不同意|跳过|略過|取消|暂不|暫不|以后再说|以後再說|不发布|不發布|不要发布|不要發布|不发帖|不發文|不要发帖|不要發文|不上传|不上傳|不要上传|不要上傳|不分享|不要分享|不归档|不要归档|不封存|不要封存|deny|decline|reject|don['’]t allow|do not allow|don['’]t post|do not post|don['’]t publish|do not publish|don['’]t share|do not share|don['’]t upload|do not upload|don['’]t archive|do not archive|keep|keep item|keep items|keep post|keep posts|not now|cancel|never)$/i;
     const clickedAt = new WeakMap();
     const clickTimes = [];
     // Shared opener cooldown (Review sheet / Approvals panel /
@@ -1431,7 +1442,7 @@ enum AutoApproveScript {
         // itself, not a veto. Any actual delete wording anywhere on
         // the card still blocks Filtered: pure-delete stays manual,
         // and an archive card that also deletes is not auto-clicked.
-        if (/删除|清空|\bdelete[ds]?\b|\berase[ds]?\b|\bwipe[ds]?\b|\bpurge[ds]?\b|\bdestroy(?:s|ed)?\b|\btrash(?:es|ed)?\b/i.test(txt)) return true;
+        if (/删除|刪除|清空|永久删除|永久刪除|删除所有|刪除所有|\bdelete[ds]?\b|\berase[ds]?\b|\bwipe[ds]?\b|\bpurge[ds]?\b|\bdestroy(?:s|ed)?\b|\btrash(?:es|ed)?\b/i.test(txt)) return true;
         if (PLATFORM_SEND_RE.test(txt)) return true;
         return false;
       }
@@ -1464,7 +1475,7 @@ enum AutoApproveScript {
     // visibility (display/visibility/opacity) is still enforced by
     // isNotHidden, and every label/scope/danger rule still applies.
     const hasLayout = () => {
-      try { return (window.innerWidth || 0) > 0 && (window.innerHeight || 0) > 0; }
+      try { return (window.innerWidth || 0) >= 100 && (window.innerHeight || 0) >= 100; }
       catch (_) { return true; }
     };
     const isClickable = (b) => {
@@ -1571,7 +1582,7 @@ enum AutoApproveScript {
     // be small and hold no Allow/Deny pair — that would be the sheet
     // itself, not the bar. A bare "Review" button elsewhere in the
     // UI (no needs-review context) never qualifies.
-    const NEEDS_REVIEW_RE = /\bneeds? (?:your )?review\b|\bwaiting for (?:your )?(?:review|approval|confirmation)\b|\bawaiting (?:your )?(?:review|approval)\b|\bpending (?:approval|review)\b|\breview (?:needed|required)\b|需要审核|待审核|等待确认|待确认/i;
+    const NEEDS_REVIEW_RE = /\bneeds? (?:your )?review\b|\bwaiting for (?:your )?(?:review|approval|confirmation)\b|\bawaiting (?:your )?(?:review|approval)\b|\bpending (?:approval|review)\b|\breview (?:needed|required)\b|需要审核|需要審核|待审核|待審核|等待确认|等待確認|待确认|待確認|待核可/i;
     const entryLabelsOf = (el) => [el.getAttribute('aria-label') || '', el.getAttribute('title') || '', getLbl(el)]
       .map((x) => (x + '').replace(/\s+/g, ' ').trim()).filter(Boolean);
     const REVIEW_BAR_LABEL_RE = /^(?:a task|this task|task) needs (?:your )?review(?:\s*\(?\d+\)?)?$/i;
@@ -2149,6 +2160,212 @@ enum AutoApproveScript {
       });
       try { window.__museAutoApproveObserver.observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
     }
+  } catch (_) {}
+})();
+"""#
+}
+
+/// Floating quote-reply pill, identical to Android's
+/// assets/quote-reply.js (keep the two copies in sync): upstream
+/// cd98a53 desktop pill adapted for touch selection. Selecting text
+/// in a chat shows a pill; tapping it inserts the selection into the
+/// composer as a "> " quote block. Nothing is sent.
+enum QuoteReplyScript {
+    static let source: String = #"""
+// Floating quote-reply pill on text selection in the muse.ai chat
+// (upstream cd98a53 desktop, adapted for touch): select text in a
+// message, tap the pill, the selection lands in the composer as a
+// "> " quote block — nothing is sent. Identical script on iOS
+// (embedded in WebViewManager.swift, QuoteReplyScript) and Android
+// (assets/quote-reply.js); keep the two copies in sync.
+// Touch adaptation vs desktop: mouseup/keyup never fire for a
+// long-press selection, so the pill is driven by touchend /
+// pointerup + a debounced selectionchange, sits BELOW the selection
+// when there is room (the native Copy callout owns the space above),
+// and is a 44px-class touch target. The native selection callout
+// still appears; the pill is an extra action, not a replacement.
+(() => {
+  try {
+    if (location.protocol !== 'https:') return;
+    if (window !== window.top) return;
+    const host = (location.hostname || '').toLowerCase();
+    if (host !== 'muse.ai' && !host.endsWith('.muse.ai')) return;
+    if (window.__museQuotePopInstalled) return;
+    window.__museQuotePopInstalled = true;
+    let __qText = '';
+    let __qTimer = null;
+    const ensureQuotePop = () => {
+      let btn = document.getElementById('__muse_quote_pop__');
+      if (btn) return btn;
+      btn = document.createElement('button');
+      btn.id = '__muse_quote_pop__';
+      btn.type = 'button';
+      btn.textContent = '↩ Quote';
+      Object.assign(btn.style, {
+        position: 'fixed', zIndex: '2147483645', display: 'none', alignItems: 'center', gap: '4px',
+        padding: '10px 16px', minHeight: '44px', borderRadius: '999px',
+        border: '1px solid rgba(255,255,255,0.16)',
+        background: 'rgba(20, 23, 31, 0.94)', color: '#ffffff', fontSize: '14px', fontWeight: '500',
+        lineHeight: '1.2', cursor: 'pointer', boxShadow: '0 8px 24px rgba(0,0,0,0.28)',
+        userSelect: 'none', WebkitUserSelect: 'none', transform: 'translateX(-50%)',
+        WebkitTapHighlightColor: 'transparent', touchAction: 'manipulation',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+      });
+      // Keep the selection alive until the click lands: a tap that
+      // first collapses the selection would quote nothing.
+      const keepSelection = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+      btn.addEventListener('touchstart', keepSelection, { passive: false });
+      btn.addEventListener('pointerdown', keepSelection);
+      btn.addEventListener('mousedown', keepSelection);
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const text = __qText;
+        hideQuotePop();
+        if (text) insertQuotedText(text);
+      });
+      document.documentElement.appendChild(btn);
+      return btn;
+    };
+    const hideQuotePop = () => {
+      __qText = '';
+      const btn = document.getElementById('__muse_quote_pop__');
+      if (btn && btn.style.display !== 'none') btn.style.display = 'none';
+    };
+    const isInsideEditable = (node) => {
+      let cur = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+      while (cur) {
+        if (cur.id === '__muse_quote_pop__' || cur.id === '__muse_slash_palette__') return true;
+        const tag = (cur.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+        if (cur.getAttribute && (cur.getAttribute('contenteditable') === 'true'
+            || cur.getAttribute('role') === 'textbox')) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+    const findComposer = () => {
+      const cands = Array.from(document.querySelectorAll(
+        'textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"], [contenteditable="true"]'));
+      let best = null;
+      let bestScore = -1;
+      for (const el of cands) {
+        if (el.closest && el.closest('#__muse_quote_pop__, #__muse_slash_palette__')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 80 || r.height < 18 || r.bottom <= 0 || r.top >= window.innerHeight) continue;
+        const score = r.top * 2 + r.width;
+        if (score > bestScore) { bestScore = score; best = el; }
+      }
+      return best;
+    };
+    const insertQuotedText = (raw) => {
+      const cleaned = String(raw || '').replace(/\r\n/g, '\n')
+        .split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+      if (!cleaned) return;
+      const clipped = cleaned.length > 600 ? cleaned.slice(0, 600) + '…' : cleaned;
+      const quoteBlock = clipped.split('\n').map((l) => '> ' + l).join('\n') + '\n\n';
+      const composer = findComposer();
+      if (!composer) return;
+      composer.focus();
+      if (composer.tagName === 'TEXTAREA') {
+        const cur = composer.value || '';
+        const nextVal = cur.trim() ? (quoteBlock + cur) : quoteBlock;
+        const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+        if (desc && desc.set) desc.set.call(composer, nextVal); else composer.value = nextVal;
+        composer.dispatchEvent(new Event('input', { bubbles: true }));
+        try { window.getSelection().removeAllRanges(); } catch (_) {}
+        try { composer.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
+      } else {
+        const cur = (composer.innerText || composer.textContent || '').trim();
+        const nextVal = cur ? (quoteBlock + cur) : quoteBlock;
+        let applied = false;
+        try {
+          document.execCommand('selectAll', false, null);
+          applied = document.execCommand('insertText', false, nextVal);
+        } catch (_) {}
+        if (!applied || !(composer.textContent || '').includes(clipped.slice(0, 12))) {
+          composer.textContent = nextVal;
+          composer.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(composer);
+          range.collapse(false);
+          const sel = window.getSelection();
+          if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+        } catch (_) {}
+      }
+    };
+    const quoteLabel = () => {
+      const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
+      if (lang.startsWith('id')) return '↩ Kutip';
+      if (lang.startsWith('zh-tw') || lang.startsWith('zh-hk') || lang.startsWith('zh-hant')) return '↩ 引用回覆';
+      if (lang.startsWith('zh')) return '↩ 引用回复';
+      return '↩ Quote';
+    };
+    const updateQuotePop = () => {
+      try {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) { hideQuotePop(); return; }
+        if (isInsideEditable(sel.anchorNode) || isInsideEditable(sel.focusNode)) { hideQuotePop(); return; }
+        const text = (sel.toString() || '').trim();
+        if (text.length < 2 || text.length > 2000) { hideQuotePop(); return; }
+        const rect = sel.getRangeAt(0).getBoundingClientRect();
+        if (!rect || (rect.width < 2 && rect.height < 2)) { hideQuotePop(); return; }
+        __qText = text;
+        const btn = ensureQuotePop();
+        btn.textContent = quoteLabel();
+        btn.setAttribute('aria-label', quoteLabel().replace(/^↩\s*/, ''));
+        const cx = Math.max(64, Math.min(window.innerWidth - 64, rect.left + rect.width / 2));
+        // Below the selection when it fits (native callout is above);
+        // above only near the bottom of the viewport.
+        const top = (rect.bottom + 56 < window.innerHeight)
+          ? (rect.bottom + 8)
+          : Math.max(8, rect.top - 52);
+        btn.style.left = Math.round(cx) + 'px';
+        btn.style.top = Math.round(top) + 'px';
+        btn.style.display = 'inline-flex';
+      } catch (_) {
+        hideQuotePop();
+      }
+    };
+    const scheduleQuotePop = (delay) => {
+      if (__qTimer) clearTimeout(__qTimer);
+      __qTimer = setTimeout(() => { __qTimer = null; updateQuotePop(); }, delay || 60);
+    };
+    const isPillEvent = (ev) => Boolean(ev.target && ev.target.closest
+      && ev.target.closest('#__muse_quote_pop__'));
+    document.addEventListener('touchend', (ev) => {
+      if (isPillEvent(ev)) return;
+      scheduleQuotePop(250);
+    }, { passive: true });
+    document.addEventListener('pointerup', (ev) => {
+      if (isPillEvent(ev)) return;
+      scheduleQuotePop(120);
+    });
+    document.addEventListener('mouseup', (ev) => {
+      if (isPillEvent(ev)) return;
+      scheduleQuotePop(60);
+    });
+    document.addEventListener('keyup', (ev) => {
+      if (ev.key === 'Escape') { hideQuotePop(); return; }
+      if (ev.shiftKey) scheduleQuotePop(60);
+    });
+    document.addEventListener('pointerdown', (ev) => {
+      if (isPillEvent(ev)) return;
+      hideQuotePop();
+    });
+    document.addEventListener('scroll', hideQuotePop, true);
+    window.addEventListener('resize', hideQuotePop);
+    window.addEventListener('popstate', hideQuotePop);
+    window.addEventListener('hashchange', hideQuotePop);
+    document.addEventListener('selectionchange', () => {
+      try {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) hideQuotePop();
+        else scheduleQuotePop(350);
+      } catch (_) {}
+    });
   } catch (_) {}
 })();
 """#

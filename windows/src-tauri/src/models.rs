@@ -545,6 +545,17 @@ impl RelayState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+  pub x: i32,
+  pub y: i32,
+  pub width: u32,
+  pub height: u32,
+  #[serde(default)]
+  pub maximized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
   #[serde(default = "default_system")]
   pub theme: String,
@@ -574,6 +585,8 @@ pub struct AppSettings {
   pub auto_check_updates: bool,
   #[serde(default)]
   pub relay: RelayConfig,
+  #[serde(default)]
+  pub window_bounds: Option<WindowBounds>,
 }
 
 fn default_system() -> String {
@@ -606,6 +619,7 @@ impl Default for AppSettings {
       webdav: WebDavConfig::default(),
       auto_check_updates: true,
       relay: RelayConfig::default(),
+      window_bounds: None,
     }
   }
 }

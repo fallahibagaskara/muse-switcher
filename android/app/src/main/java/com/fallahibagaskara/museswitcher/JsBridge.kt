@@ -76,6 +76,9 @@ class Scripts(private val context: Context) {
         .replace("__MUSE_AUTO_APPROVE_INITIAL__", if (enabled) "true" else "false")
         .replace("__MUSE_AUTO_APPROVE_FULL__",
             if (enabled && full) "true" else "false")
+    /** Floating quote-reply pill (upstream cd98a53, touch-adapted);
+     *  identical script to iOS QuoteReplyScript. */
+    val quoteReply: String = asset("quote-reply.js")
     val raf: String = asset("raf.js")
     val netHook: String = asset("nethook.js")
     val wake: String = asset("wake.js")
@@ -84,6 +87,7 @@ class Scripts(private val context: Context) {
     private val probeTemplate: String = asset("group-probe.js")
     private val newThreadTemplate: String = asset("group-new-thread.js")
     private val returnTemplate: String = asset("group-return.js")
+    private val openSideChatsTemplate: String = asset("group-open-side-chats.js")
     val adapterJson: String = asset("adapter.json").trim()
 
     fun groupSend(
@@ -146,6 +150,11 @@ class Scripts(private val context: Context) {
 
     fun groupNewThreadClick(): String = newThreadTemplate
         .replace("__MUSE_ADAPTER_JSON__", adapterJson)
+
+    /** Desktop relayOpenSideChatsJs verbatim: expand the side-chat
+     *  drawer/section (never a create or main-chat entry) so the
+     *  new-thread click can find its button on a cold start. */
+    fun groupOpenSideChats(): String = openSideChatsTemplate
 
     fun groupReturnToThread(boundThreadUrl: String): String = returnTemplate
         .replace("__MUSE_URL_JSON__", JSONObject.quote(boundThreadUrl))

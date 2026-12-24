@@ -81,6 +81,10 @@ object L10n {
         if (m.groupValues[group] == "Full") "Penuh" else "Terfilter"
 
     private val templates: List<Pair<Regex, (MatchResult) -> String>> = listOf(
+        Regex("""(Logged in|Not logged in) · (Quota stale|Quota fresh) · (.+)""") to
+            { m -> (if (m.groupValues[1] == "Logged in") "Sudah login" else "Belum login") + " · " + (if (m.groupValues[2] == "Quota stale") "Kuota basi" else "Kuota segar") + " · " + m.groupValues[3] },
+        Regex("""WebView (.+) · Muse Switcher v(.+)""") to
+            { m -> "WebView ${m.groupValues[1]} · Muse Switcher v${m.groupValues[2]}" },
         Regex("""(\d+) photo\(s\) attached""") to { m -> "${m.groupValues[1]} foto terlampir" },
         Regex("""(\d+) photo\(s\)""") to { m -> "${m.groupValues[1]} foto" },
         Regex("""Template applied: (.+)""") to { m -> "Template diterapkan: ${m.groupValues[1]}" },
@@ -242,14 +246,18 @@ object L10n {
 
     private val id: Map<String, String> = mapOf(
         "Search messages" to "Cari pesan",
+        "Health check" to "Cek kesehatan",
+        "Could not return to this group's dedicated side chat, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again." to "Tidak bisa kembali ke side chat khusus grup ini, jadi tidak ada yang terkirim — kalau dikirim akan masuk ke chat utama. Buka akunnya, panaskan halamannya, lalu coba lagi.",
+        "The dedicated side chat could not be confirmed (the page may still be loading), so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again." to "Side chat khusus belum bisa dipastikan (halaman mungkin masih loading), jadi tidak ada yang terkirim — kalau dikirim akan masuk ke chat utama. Buka akunnya, panaskan halamannya, lalu coba lagi.",
+        "Dedicated side-chat isolation could not be confirmed, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again." to "Isolasi side chat khusus belum bisa dipastikan, jadi tidak ada yang terkirim — kalau dikirim akan masuk ke chat utama. Buka akunnya, panaskan halamannya, lalu coba lagi.",
+        "This account's sign-in has expired. Open the account and sign in again, then try again." to "Login akun ini sudah kedaluwarsa. Buka akunnya dan login lagi, lalu coba lagi.",
+        "No accounts yet" to "Belum ada akun",
+        "Quota stale" to "Kuota basi",
+        "Quota fresh" to "Kuota segar",
+        "Direct (no proxy)" to "Langsung (tanpa proxy)",
+        "Warning: this file contains full login sessions — anyone who gets it can open your accounts. Prefer the encrypted backup above." to "Peringatan: file ini berisi sesi login penuh — siapa pun yang mendapatkannya bisa membuka akunmu. Utamakan backup terenkripsi di atas.",
         "Search" to "Cari",
         "Compare view" to "Tampilan banding",
-        "Compare view — replies side by side" to "Tampilan banding — balasan berdampingan",
-        "Swipe sideways to see every reply. Tap Adopt to make one the shared baseline for the next round." to "Geser menyamping untuk melihat semua balasan. Ketuk Adopsi untuk menjadikannya baseline bersama ronde berikutnya.",
-        "No member replies yet. Send a question and replies will appear side by side here." to "Belum ada balasan anggota. Kirim pertanyaan dan balasan akan tampil berdampingan di sini.",
-        "No replies match the search. Clear the search to see replies side by side." to "Tidak ada balasan yang cocok dengan pencarian. Hapus pencarian untuk melihat balasan berdampingan.",
-        "Waiting for member replies…" to "Menunggu balasan anggota…",
-        "Adopted" to "Teradopsi",
         "List view" to "Tampilan daftar",
         "Export as Markdown" to "Ekspor sebagai Markdown",
         "Adopt" to "Adopsi",

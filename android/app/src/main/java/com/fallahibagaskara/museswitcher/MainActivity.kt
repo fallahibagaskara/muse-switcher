@@ -2058,6 +2058,8 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(8))
         col.addView(updateCheckCard())
         col.addView(ui.spacer(16))
+        col.addView(healthCard())
+        col.addView(ui.spacer(16))
 
         // Encrypted backup (.musebackup, desktop format).
         val encInner = ui.column()
@@ -2081,7 +2083,7 @@ class MainActivity : Activity() {
         plainInner.addView(ui.label("Backup cookies (JSON)", 17f, ui.text, semibold = true))
         plainInner.addView(ui.spacer(4))
         plainInner.addView(ui.mutedLabel(
-            "Plain, unprotected backup. Treat the file like a password.", 13f))
+            "Warning: this file contains full login sessions — anyone who gets it can open your accounts. Prefer the encrypted backup above.", 13f))
         plainInner.addView(ui.spacer(10))
         val plainRow = ui.row()
         plainRow.addView(ui.button("Export all") { exportBackup() },
@@ -2129,6 +2131,39 @@ class MainActivity : Activity() {
         val page = ui.column(col)
         page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
+    }
+
+
+    private fun healthCard(): View {
+        val inner = ui.column()
+        inner.addView(ui.label("Health check", 17f, ui.text, semibold = true))
+        inner.addView(ui.spacer(4))
+        val pkg = WebViewCompat.getCurrentWebViewPackage(this)
+        val upd = updateInfo?.let { " · Update v${it.version} available" } ?: ""
+        inner.addView(ui.mutedLabel(
+            "WebView ${pkg?.versionName ?: "unknown"} · Muse Switcher v${currentVersion ?: "?"}$upd", 13f))
+        if (store.accounts.isEmpty()) {
+            inner.addView(ui.spacer(8))
+            inner.addView(ui.mutedLabel("No accounts yet", 13f))
+        }
+        for (acc in store.accounts) {
+            inner.addView(ui.spacer(10))
+            inner.addView(ui.label(acc.name, 15f, ui.text, semibold = true, translate = false))
+            val login = if (acc.cookies.isEmpty()) "Not logged in" else "Logged in"
+            val snap = store.quota[acc.id]
+            val quota = if (snap == null || snap.checkedAt <= 0L) "Quota not checked yet"
+                else {
+                    val stale = System.currentTimeMillis() - snap.checkedAt > 30 * 60 * 1000L
+                    val whenText = java.text.DateFormat.getDateTimeInstance(
+                        java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                        .format(java.util.Date(snap.checkedAt))
+                    (if (stale) "Quota stale" else "Quota fresh") + " · " + whenText
+                }
+            val proxy = acc.proxy?.takeIf { it.isActive }?.badgeText ?: "Direct (no proxy)"
+            inner.addView(ui.mutedLabel(
+                "$login · $quota\n$proxy · Auto-approve: ${acc.autoApproveModeLabel}", 13f))
+        }
+        return ui.cardView(inner)
     }
 
     private fun appearanceCard(): View {
@@ -3598,7 +3633,7 @@ class MainActivity : Activity() {
                 if (resultCode != RESULT_OK) return
                 val uris = mutableListOf<Uri>()
                 data?.clipData?.let { clip ->
-                    for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+                    for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
                 }
                 if (uris.isEmpty()) data?.data?.let { uris.add(it) }
                 var added = 0
@@ -3612,9 +3647,20 @@ class MainActivity : Activity() {
             }
             REQ_WEB_FILE -> {
                 val callback = webFileCallback; webFileCallback = null
+                // Upstream df3a147: some pickers (multi-image / drag-drop
+                // style selection) return the chosen images ONLY in
+                // ClipData — parseResult/data.data miss them and the
+                // upload silently got nothing. Fork hardening on top:
+                // ClipData items can carry text (uri == null) and an
+                // empty ClipData must fall back to data.data, then to
+                // null (cancelled) — never an empty array, which leaves
+                // the page's file input stuck.
+                val clipUris = data?.clipData?.let { clip ->
+                    (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                }.orEmpty()
                 val uris = when {
                     resultCode != RESULT_OK -> null
-                    data?.clipData != null -> Array(data.clipData!!.itemCount) { data.clipData!!.getItemAt(it).uri }
+                    clipUris.isNotEmpty() -> clipUris.toTypedArray()
                     data?.data != null -> arrayOf(data.data!!)
                     else -> null
                 }
@@ -3876,6 +3922,10 @@ class MainActivity : Activity() {
                 "No rounds yet. Write a prompt below. No mention sends to everyone; @name picks members, @Muse picks the account with the healthiest quota."))
         }
         var visible = group.messages.toList()
+        if (groupCompareView) {
+            val lastUser = visible.indexOfLast { it.isUser }
+            if (lastUser >= 0) visible = visible.drop(lastUser + 1).filter { !it.isUser }
+        }
         val query = groupSearchText.trim().lowercase()
         if (query.isNotEmpty()) {
             visible = visible.filter {
@@ -3883,73 +3933,9 @@ class MainActivity : Activity() {
                     it.senderName.lowercase().contains(query)
             }
         }
-        if (groupCompareView && group.messages.isNotEmpty()) {
-            // Compare: each round's replies as side-by-side columns you
-            // swipe horizontally, Adopt visible on every column. Never
-            // blank: no replies / no search matches says so explicitly.
-            messages.addView(ui.label(
-                "Compare view — replies side by side", 15f, ui.text, true))
-            messages.addView(ui.mutedLabel(
-                "Swipe sideways to see every reply. Tap Adopt to make one " +
-                    "the shared baseline for the next round.", 12f))
+        for (m in visible) {
+            messages.addView(messageView(groupId, m))
             messages.addView(ui.spacer(10))
-            val turns = mutableListOf<Pair<GroupChatMessage?, MutableList<GroupChatMessage>>>()
-            for (m in visible) {
-                if (m.isUser) {
-                    turns.add(m to mutableListOf())
-                } else if (turns.isEmpty()) {
-                    turns.add(null to mutableListOf(m))
-                } else {
-                    turns.last().second.add(m)
-                }
-            }
-            if (turns.none { it.second.isNotEmpty() }) {
-                messages.addView(ui.mutedLabel(
-                    if (query.isEmpty())
-                        "No member replies yet. Send a question and replies " +
-                            "will appear side by side here."
-                    else
-                        "No replies match the search. Clear the search to " +
-                            "see replies side by side.", 13f))
-                messages.addView(ui.spacer(10))
-            }
-            for ((user, replies) in turns) {
-                if (user != null) {
-                    messages.addView(messageView(groupId, user))
-                    messages.addView(ui.spacer(10))
-                }
-                if (replies.isEmpty()) {
-                    messages.addView(ui.mutedLabel("Waiting for member replies…", 13f))
-                    messages.addView(ui.spacer(10))
-                } else {
-                    val row = ui.row()
-                    for (m in replies) {
-                        val col = ui.column()
-                        col.addView(messageView(groupId, m))
-                        if (m.content.isNotEmpty()) {
-                            col.addView(ui.spacer(6))
-                            val adopted = m.id in adoptedGroupMsgIds
-                            col.addView(ui.button(
-                                if (adopted) "Adopted" else "Adopt",
-                                primary = !adopted) {
-                                if (!adopted) adoptMessage(groupId, m)
-                            })
-                        }
-                        row.addView(col, ui.lp(ui.dp(300), end = 12))
-                    }
-                    val scroll = HorizontalScrollView(this).apply {
-                        isHorizontalScrollBarEnabled = false
-                        addView(row)
-                    }
-                    messages.addView(scroll)
-                    messages.addView(ui.spacer(10))
-                }
-            }
-        } else {
-            for (m in visible) {
-                messages.addView(messageView(groupId, m))
-                messages.addView(ui.spacer(10))
-            }
         }
         // Chips: targets used only when the text names nobody (iOS rule).
         threadChips?.let { chips ->
@@ -4110,22 +4096,6 @@ class MainActivity : Activity() {
         return card
     }
 
-
-    private fun adoptMessage(groupId: String, m: GroupChatMessage) {
-        val group = store.group(groupId) ?: return
-        if (m.id in adoptedGroupMsgIds || m.content.isEmpty()) return
-        adoptedGroupMsgIds.add(m.id)
-        val snippet = "[Adopted baseline \u00b7 ${m.senderName}] " +
-            m.content.take(1200)
-        group.sharedContext =
-            (group.sharedContext.trim() + "\n\n" + snippet)
-                .trim().take(8000)
-        store.saveGroups()
-        engine.invalidateKnowledge(groupId)
-        toast("Adopted as next-round baseline.")
-        updateThread(groupId)
-    }
-
     private fun messageMenu(groupId: String, m: GroupChatMessage) {
         val options = mutableListOf("Copy text", "Quote")
         if (!m.isUser && m.content.isNotEmpty() && m.id !in adoptedGroupMsgIds) {
@@ -4150,7 +4120,21 @@ class MainActivity : Activity() {
                         updateThread(groupId)
                         threadComposer?.requestFocus()
                     }
-                    "Adopt" -> adoptMessage(groupId, m)
+                    "Adopt" -> {
+                        val group = store.group(groupId)
+                        if (group != null) {
+                            adoptedGroupMsgIds.add(m.id)
+                            val snippet = "[Adopted baseline \u00b7 ${m.senderName}] " +
+                                m.content.take(1200)
+                            group.sharedContext =
+                                (group.sharedContext.trim() + "\n\n" + snippet)
+                                    .trim().take(8000)
+                            store.saveGroups()
+                            engine.invalidateKnowledge(groupId)
+                            toast("Adopted as next-round baseline.")
+                            updateThread(groupId)
+                        }
+                    }
                     "Continue in account" -> m.accountId?.let { show(Screen.Account(it)) }
                     "Retry" -> engine.retry(groupId, m.id)?.let { alert("Not retried", it) }
                 }

@@ -42,6 +42,7 @@ export interface MuseDesktopApi {
   ) => Promise<{ secondaryAccountId: string | null; ratio: number }>;
   setActiveMuseZoom: (deltaOrZero: number) => Promise<{ zoomPercent: number }>;
   freeBackgroundMemory: () => Promise<{ freed: number; warmCount: number }>;
+  sendTestNotification: () => Promise<{ ok: boolean; error?: string }>;
   scanScheduledTasks: () => Promise<ScheduledTaskItem[]>;
   resetUsageStats: (scope?: "all" | "muse" | "byok") => Promise<ManagerSnapshot>;
   readActiveMuseLatestReply: () => Promise<{ ok: boolean; text: string; accountId?: string }>;
@@ -86,13 +87,14 @@ export interface MuseDesktopApi {
   checkProxyExit: (accountId: string) => Promise<ProxyExitResult>;
   reloadActiveMuse: () => Promise<void>;
   navigateActiveMuse: (action: "back" | "forward" | "home") => Promise<void>;
-  copyActiveMuseUrl: () => Promise<{ url: string }>;
+  copyActiveMuseUrl: (writeClipboard?: boolean) => Promise<{ url: string }>;
   switchToBestQuotaAccount: () => Promise<ManagerSnapshot>;
   continueConversationOnBestAccount: () => Promise<ManagerSnapshot>;
   upsertQuickPrompt: (payload: { id?: string; label: string; content: string }) => Promise<ManagerSnapshot>;
   deleteQuickPrompt: (id: string) => Promise<ManagerSnapshot>;
   openMetaAccountCenter: (accountId: string) => Promise<ManagerSnapshot>;
   openMuseSpaces: (accountId: string) => Promise<ManagerSnapshot>;
+  openAccountUrl: (accountId: string, url: string) => Promise<ManagerSnapshot>;
   openExternalUrl: (url: string) => Promise<void>;
   revealDownload: (path?: string) => Promise<boolean>;
   cancelDownload: (id: string) => Promise<ManagerSnapshot>;
@@ -294,6 +296,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
       invoke("setSplitView", secondaryAccountId ?? "", typeof ratio === "number" ? ratio : -1),
     setActiveMuseZoom: (deltaOrZero) => invoke("setActiveMuseZoom", Number(deltaOrZero)),
     freeBackgroundMemory: () => invoke("freeBackgroundMemory"),
+    sendTestNotification: () => invoke("sendTestNotification"),
     scanScheduledTasks: () => invoke("scanScheduledTasks"),
     resetUsageStats: (scope) => invoke("resetUsageStats", scope ?? "all"),
     readActiveMuseLatestReply: () => invoke("readActiveMuseLatestReply"),
@@ -311,13 +314,17 @@ export function createNativeMuseApi(): MuseDesktopApi {
     checkProxyExit: (accountId) => invoke("checkProxyExit", accountId),
     reloadActiveMuse: () => invoke("reloadActiveMuse"),
     navigateActiveMuse: (action) => invoke("navigateActiveMuse", action),
-    copyActiveMuseUrl: () => invoke("copyActiveMuseUrl"),
+    copyActiveMuseUrl: (writeClipboard) =>
+      writeClipboard === undefined
+        ? invoke("copyActiveMuseUrl")
+        : invoke("copyActiveMuseUrl", writeClipboard),
     switchToBestQuotaAccount: () => invoke("switchToBestQuotaAccount"),
     continueConversationOnBestAccount: () => invoke("continueConversationOnBestAccount"),
     upsertQuickPrompt: (payload) => invoke("upsertQuickPrompt", payload),
     deleteQuickPrompt: (id) => invoke("deleteQuickPrompt", id),
     openMetaAccountCenter: (accountId) => invoke("openMetaAccountCenter", accountId),
     openMuseSpaces: (accountId) => invoke("openMuseSpaces", accountId),
+    openAccountUrl: (accountId, url) => invoke("openAccountUrl", accountId, url),
     openExternalUrl: (url) => invoke("openExternalUrl", url),
     revealDownload: (path) => invoke("revealDownload", path ?? ""),
     cancelDownload: (id) => invoke("cancelDownload", id),

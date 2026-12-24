@@ -741,6 +741,16 @@ class WebViewManager(
                     aaAccount?.autoApproveFull ?: false),
                 setOf("https://muse.ai", "https://*.muse.ai")
             )
+            // Floating quote-reply pill (upstream cd98a53, touch-
+            // adapted): independent of auto-approve, main view only —
+            // a login popup never gets it. The script itself also
+            // refuses non-muse.ai / non-https pages.
+            if (!isPopup) {
+                WebViewCompat.addDocumentStartJavaScript(
+                    view, scripts.quoteReply,
+                    setOf("https://muse.ai", "https://*.muse.ai")
+                )
+            }
             // Blob capture BEFORE any page script can create a download
             // blob. All origins: a blob download can start on any page
             // this account view shows (popup included, same construction
@@ -1784,6 +1794,8 @@ class WebViewManager(
                 view.evaluateJavascript(
                     scripts.autoApprove(aa?.autoApprove ?: false,
                         aa?.autoApproveFull ?: false), null)
+                // Quote pill late-inject fallback (idempotent).
+                view.evaluateJavascript(scripts.quoteReply, null)
             }
             // Re-apply the stored opt-in (document-start may carry a value
             // baked in before a toggle) and collect queued clicks.

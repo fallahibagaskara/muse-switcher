@@ -1191,6 +1191,21 @@ final class GroupChatEngine: ObservableObject {
             context: context, accountID: accountID, webView: view
         )
         guard isCurrent(context) else { return done(.cancelled) }
+        if !routing.sideChatConfirmed {
+            // Fail-closed (upstream 3b4a685): never send a group
+            // prompt into whatever chat happens to be open. A draft
+            // is the more actionable message when one is sitting in
+            // the composer; an expired sign-in reports as such.
+            if routing.needsLogin {
+                return fail(.needsLogin, routing.failReason ?? "This account's sign-in has expired. Open the account and sign in again, then try again.")
+            }
+            if await composerHasDraft(view) {
+                guard isCurrent(context) else { return done(.cancelled) }
+                return fail(.failed, "This account has an unsent draft in its chat box, so nothing was sent — sending would have replaced it. Open the account, send or clear the draft, then try again.")
+            }
+            guard isCurrent(context) else { return done(.cancelled) }
+            return fail(.failed, routing.failReason ?? "Dedicated side-chat isolation could not be confirmed, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again.")
+        }
         if await composerHasDraft(view) {
             guard isCurrent(context) else { return done(.cancelled) }
             return fail(.failed, "This account has an unsent draft in its chat box, so nothing was sent — sending would have replaced it. Open the account, send or clear the draft, then try again.")
@@ -1206,7 +1221,11 @@ final class GroupChatEngine: ObservableObject {
         )
 
         var outcome = await attemptSend(view, sendJs: sendJs, jobID: jobID, attempts: 10, context: context)
-        if case .noComposer = outcome, routing.boundThreadUrl == nil, isCurrent(context) {
+        // Home fallback only when no new side chat was just opened:
+        // navigating home from a confirmed /new side chat and sending
+        // there would land the prompt in the main chat.
+        if case .noComposer = outcome, routing.boundThreadUrl == nil,
+           !routing.expectedNewThread, isCurrent(context) {
             // Probably Spaces, Library or settings — a page with no chat
             // box. Desktop gives up here; go home and try properly. Only
             // navigate when not already at the root, so a slow-loading
@@ -1269,6 +1288,11 @@ final class GroupChatEngine: ObservableObject {
     private struct ThreadRouting {
         var boundThreadUrl: String?
         var expectedNewThread: Bool
+        /// Fail-closed gate (upstream 3b4a685): on muse.ai the send
+        /// proceeds only when the dedicated side chat is confirmed.
+        var sideChatConfirmed: Bool
+        var failReason: String?
+        var needsLogin: Bool
     }
 
     private func saveThreadBinding(context: BatchContext, accountID: UUID, url: String) {
@@ -1288,11 +1312,16 @@ final class GroupChatEngine: ObservableObject {
         }
     }
 
-    /// Desktop's pre-send dedicated-thread routing: reuse the bound
-    /// thread (return-click, then navigate), adopt a parked empty
-    /// formal thread, or click "New side chat". Best-effort like
-    /// desktop: if nothing binds, the send proceeds in the open chat
-    /// and the poll lock captures the formal URL once anchored.
+    /// Desktop's pre-send dedicated-thread routing, fail-closed
+    /// (upstream 3b4a685): reuse the bound thread (return-click,
+    /// then navigate, then a final probe), adopt a parked empty
+    /// formal thread, or click "New side chat" — with an SPA
+    /// hydration wait on cold start and drawer-open retries. On a
+    /// muse.ai page the caller sends ONLY when one of those is
+    /// confirmed; otherwise nothing is sent, so a group prompt can
+    /// never land in the main chat because the page had not
+    /// hydrated yet. A non-muse page keeps the old behaviour
+    /// (desktop parity: confirmed starts true off muse.ai).
     private func prepareThreadBinding(
         context: BatchContext, accountID: UUID, webView: WKWebView
     ) async -> ThreadRouting {
@@ -1304,6 +1333,10 @@ final class GroupChatEngine: ObservableObject {
             .flatMap { GroupThreadHelper.normalizeGroupThreadUrl($0.threadUrl, patterns: patterns) }
         var expectedNewThread = false
         let probeJs = GroupChatScripts.buildGroupThreadProbeJs(adapter: adapter)
+        let isMuseTarget = GroupThreadHelper.isMuseHost(webView.url?.host ?? "")
+        var sideChatConfirmed = !isMuseTarget
+        var failReason: String? = nil
+        var needsLogin = false
 
         if let existingBound = bound {
             let probe = await evaluateJSON(webView, probeJs, as: ThreadProbeResult.self)
@@ -1312,10 +1345,14 @@ final class GroupChatEngine: ObservableObject {
                 jsLocationHref: probe?.url,
                 anchored: false,
                 patterns: patterns
-            ) ?? (webView.url?.absoluteString ?? "")
-            if GroupThreadHelper.boundThreadUrlMismatch(
+            ) ?? probe.flatMap {
+                GroupThreadHelper.probeThreadUrl(probe: $0.asDict, patterns: patterns)
+            } ?? probe?.url ?? (webView.url?.absoluteString ?? "")
+            if !GroupThreadHelper.boundThreadUrlMismatch(
                 currentUrl: curUrl, boundThreadUrl: existingBound
             ) {
+                sideChatConfirmed = true
+            } else {
                 var arrived = false
                 for _ in 0..<2 {
                     guard isCurrent(context) else { break }
@@ -1331,7 +1368,9 @@ final class GroupChatEngine: ObservableObject {
                         jsLocationHref: p2?.url,
                         anchored: false,
                         patterns: patterns
-                    ) ?? ""
+                    ) ?? p2.flatMap {
+                        GroupThreadHelper.probeThreadUrl(probe: $0.asDict, patterns: patterns)
+                    } ?? p2?.url ?? ""
                     if !GroupThreadHelper.boundThreadUrlMismatch(
                         currentUrl: u2, boundThreadUrl: existingBound
                     ) {
@@ -1339,54 +1378,130 @@ final class GroupChatEngine: ObservableObject {
                         break
                     }
                 }
-                if !arrived, let target = URL(string: existingBound) {
+                if !arrived, isCurrent(context),
+                   let target = URL(string: existingBound) {
                     webView.load(URLRequest(url: target))
                     _ = await waitForPage(webView, context: context)
                     await installHooksAndWake(webView)
+                    // Final probe after the navigate fallback: the
+                    // load finishing is not proof we arrived.
+                    _ = await sleep(milliseconds: 400)
+                    let pFinal = await evaluateJSON(
+                        webView, probeJs, as: ThreadProbeResult.self)
+                    let uFinal = GroupThreadHelper.captureThreadUrl(
+                        wvUrl: webView.url?.absoluteString ?? "",
+                        jsLocationHref: pFinal?.url,
+                        anchored: true,
+                        patterns: patterns
+                    ) ?? pFinal.flatMap {
+                        GroupThreadHelper.probeThreadUrl(probe: $0.asDict, patterns: patterns)
+                    } ?? pFinal?.url ?? ""
+                    if !GroupThreadHelper.boundThreadUrlMismatch(
+                        currentUrl: uFinal, boundThreadUrl: existingBound
+                    ) {
+                        arrived = true
+                    }
+                }
+                if arrived {
+                    sideChatConfirmed = true
+                } else if isMuseTarget {
+                    failReason = "Could not return to this group's dedicated side chat, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again."
                 }
             }
-        } else if let host = webView.url?.host, GroupThreadHelper.isMuseHost(host) {
-            let probe = await evaluateJSON(webView, probeJs, as: ThreadProbeResult.self)
-            if let probe,
-               let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(
-                   probe: probe.asDict, patterns: patterns
-               ) {
-                bound = adopted
-                saveThreadBinding(context: context, accountID: accountID, url: adopted)
-            } else if probe?.composerEmpty != false {
-                // Only open a new side chat over an empty composer: a
-                // draft in the open chat must never be navigated away
-                // from (the draft guard reports it instead).
-                let beforeFormal = probe.flatMap {
-                    GroupThreadHelper.probeThreadUrl(probe: $0.asDict, patterns: patterns)
+        } else if isMuseTarget {
+            // SPA hydration retry on cold start: concurrent member
+            // pages can take seconds to render a composer; probing
+            // once and giving up is what used to send into the
+            // main chat (or fail spuriously).
+            var probe: ThreadProbeResult? = nil
+            for _ in 0..<20 {
+                guard isCurrent(context) else { break }
+                probe = await evaluateJSON(webView, probeJs, as: ThreadProbeResult.self)
+                if probe?.loggedOut == true {
+                    needsLogin = true
+                    failReason = "This account's sign-in has expired. Open the account and sign in again, then try again."
+                    break
                 }
-                let clickJs = GroupChatScripts.buildGroupNewThreadClickJs(adapter: adapter)
-                let clickRes = await evaluateJSON(webView, clickJs, as: ClickResult.self)
-                if clickRes?.clicked == true {
-                    expectedNewThread = true
-                    for _ in 0..<8 {
-                        guard isCurrent(context),
-                              await sleep(milliseconds: 350) else { break }
-                        guard let p2 = await evaluateJSON(
-                            webView, probeJs, as: ThreadProbeResult.self
-                        ) else { continue }
-                        let afterFormal = GroupThreadHelper.probeThreadUrl(
-                            probe: p2.asDict, patterns: patterns)
-                        if let newUrl = afterFormal, newUrl != beforeFormal {
-                            bound = newUrl
-                            saveThreadBinding(
-                                context: context, accountID: accountID, url: newUrl)
-                            break
-                        }
-                        if p2.hasComposer == true,
-                           (p2.pathname ?? "").contains("/new") {
-                            break
-                        }
+                if probe?.hasComposer == true { break }
+                guard await sleep(milliseconds: 500) else { break }
+            }
+            if failReason == nil, isCurrent(context) {
+                if let probe,
+                   let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(
+                       probe: probe.asDict, patterns: patterns
+                   ) {
+                    bound = adopted
+                    saveThreadBinding(context: context, accountID: accountID, url: adopted)
+                    sideChatConfirmed = true
+                } else if probe?.hasComposer != true || probe?.composerEmpty != false {
+                    // Only open a new side chat over an empty (or
+                    // absent) composer: a draft in the open chat must
+                    // never be navigated away from — the caller's
+                    // draft guard reports it instead. No composer at
+                    // all (Spaces/Library/settings) has no draft to
+                    // protect, so the drawer route still runs.
+                    let beforeFormal = probe.flatMap {
+                        GroupThreadHelper.probeThreadUrl(probe: $0.asDict, patterns: patterns)
                     }
+                    let clickJs = GroupChatScripts.buildGroupNewThreadClickJs(adapter: adapter)
+                    for attempt in 0..<4 {
+                        guard isCurrent(context) else { break }
+                        if attempt > 0 {
+                            _ = await evaluateJSON(
+                                webView, GroupChatScripts.openSideChatsJs,
+                                as: ClickResult.self)
+                            guard await sleep(milliseconds: 650) else { break }
+                        }
+                        var clickRes = await evaluateJSON(
+                            webView, clickJs, as: ClickResult.self)
+                        if clickRes?.clicked != true {
+                            _ = await evaluateJSON(
+                                webView, GroupChatScripts.openSideChatsJs,
+                                as: ClickResult.self)
+                            guard await sleep(milliseconds: 550) else { break }
+                            clickRes = await evaluateJSON(
+                                webView, clickJs, as: ClickResult.self)
+                        }
+                        if clickRes?.clicked == true {
+                            expectedNewThread = true
+                            for _ in 0..<10 {
+                                guard isCurrent(context),
+                                      await sleep(milliseconds: 350) else { break }
+                                guard let p2 = await evaluateJSON(
+                                    webView, probeJs, as: ThreadProbeResult.self
+                                ) else { continue }
+                                let afterFormal = GroupThreadHelper.probeThreadUrl(
+                                    probe: p2.asDict, patterns: patterns)
+                                if let newUrl = afterFormal, newUrl != beforeFormal {
+                                    bound = newUrl
+                                    saveThreadBinding(
+                                        context: context, accountID: accountID, url: newUrl)
+                                    sideChatConfirmed = true
+                                    break
+                                }
+                                let curPath = (p2.pathname ?? "").lowercased()
+                                if p2.hasComposer == true,
+                                   curPath.contains("/new") || curPath.contains("/draft") {
+                                    sideChatConfirmed = true
+                                    break
+                                }
+                            }
+                        }
+                        if sideChatConfirmed { break }
+                        guard await sleep(milliseconds: 700) else { break }
+                    }
+                    if !sideChatConfirmed {
+                        failReason = "The dedicated side chat could not be confirmed (the page may still be loading), so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again."
+                    }
+                } else {
+                    failReason = "Dedicated side-chat isolation could not be confirmed, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again."
                 }
             }
         }
-        return ThreadRouting(boundThreadUrl: bound, expectedNewThread: expectedNewThread)
+        return ThreadRouting(
+            boundThreadUrl: bound, expectedNewThread: expectedNewThread,
+            sideChatConfirmed: sideChatConfirmed,
+            failReason: failReason, needsLogin: needsLogin)
     }
 
     private enum SendOutcome {

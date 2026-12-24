@@ -99,6 +99,32 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.8
+
+- **Stabilization + Health check** — Settings on macOS, Windows, iOS
+  and Android now shows per-account login state, quota freshness
+  (fresh/stale/not checked), proxy route and exit IP where known,
+  auto-approve mode, WebView version and update status.
+- **Compile gate before tag** — push/PR CI now compiles all four
+  platforms; the iOS IPA workflow moved to the Intel runner; macOS
+  release assets assert the binary architecture matches the file name
+  (no more arm64 app copied into an x86_64 name).
+- **Upstream v1.9.6–v1.9.7 selective wave (cherry-picked and credited)** —
+  persisted window bounds and throttled hidden polling, Shared Spaces
+  cross-account handoff with the Muse Network privacy guard, floating
+  quote-reply pill in single chat, minimized/tray auto-approve fix,
+  group-chat poll isolation with fail-closed side-chat gate and
+  cold-start hydration retry, Windows native Toast notifications and
+  drag-and-drop image upload, Android ClipData image selection, zh-TW
+  approval terms, audit P1 fixes, and ref-image output isolation with
+  group media auto-relay. MCP, MuseLink, Spotlight tour, sponsor/site
+  and Korean localization were not taken; "Always allow" is still never
+  auto-clicked.
+- **Safer defaults** — encrypted `.musebackup` is the recommended
+  backup with an explicit plain-JSON full-session warning; the
+  desktop privacy PIN is stored only as a PBKDF2 hash (display lock
+  only, it does not encrypt account data).
+
 ### New in v1.8.7
 
 - **Upstream v1.9.3–v1.9.5 safe package (cherry-picked and credited)** —

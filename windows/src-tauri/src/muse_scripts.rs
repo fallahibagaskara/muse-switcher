@@ -983,9 +983,9 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // every 2 minutes when nothing is waiting on it, because a
         // hidden webview's live updates can be throttled and a new
         // task then never renders on it at all.
-        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|访问网站|打开网站|访问该网站|允许访问|浏览网页|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b|access\s+(?:this\s+)?(?:website|site|url|page)|visit\s+(?:this\s+)?(?:website|site|url)/i;
+        const PROMPT_RE = /授权|授權|审批|審批|核可|权限|權限|批准|请求允许|請求允許|請求核可|请求执行|請求執行|需要你的允许|需要您的允许|需要你的允許|需要您的允許|需要你的核可|需要您的核可|需要确认|需要確認|等待确认|等待確認|等待核可|待确认|待確認|待批准|待核可|是否(?:允许|允許|批准|核可|授权|授權|同意|继续|繼續)|要允许|要允許|要核可|你的助手想要|你的助理想要|助手想要|助理想要|访问网站|存取網站|造訪網站|打开网站|開啟網站|访问该网站|允許存取|允许访问|浏览网页|瀏覽網頁|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b|access\s+(?:this\s+)?(?:website|site|url|page)|visit\s+(?:this\s+)?(?:website|site|url)/i;
         // Clickable labels: one-time allow/approve ONLY, exact match.
-        const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
+        const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允許|允许一次|允許一次|仅允许一次|僅允許一次|本次允许|本次允許|本次核可|批准|核可)$/i;
         // Publish-action affirmative labels, exact match only. These are
         // clicked ONLY under the extra guards in vetApprovalScope (paired
         // negative, single affirmative, approval prompt, publish context,
@@ -995,30 +995,34 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // + carousel/story/reel/thread/tweet/photo(s)/video(s)/image(s),
         // plus the bare/now forms and Mandarin equivalents. No substring
         // or platform-suffix forms ("Post to Instagram" stays manual).
-        const PUBLISH_BTN_RE = /^(?:post|post now|publish|publish now|publish post|share|share now|upload|upload now|(?:post|publish|share|upload) (?:carousel|story|reel|thread|tweet|photo|photos|video|videos|image|images)|发布|立即发布|发帖|上传|分享|(?:发布|上传|分享)(?:轮播图|轮播|快拍|故事|短视频|推文|图片|照片|视频)|发(?:推文|快拍|轮播图))$/i;
+        const PUBLISH_BTN_RE = /^(?:post|post now|publish|publish now|publish post|share|share now|upload|upload now|(?:post|publish|share|upload) (?:carousel|story|reel|thread|tweet|photo|photos|video|videos|image|images)|发布|發布|立即发布|立即發布|发帖|發帖|发文|發文|上传|上傳|分享|(?:发布|發布|上传|上傳|分享)(?:轮播图|輪播圖|轮播|輪播|快拍|故事|短视频|短視頻|推文|图片|圖片|照片|视频|影片)|发(?:推文|快拍|轮播图)|發(?:推文|快拍|輪播圖))$/i;
         // Archive-action affirmative labels, exact match only, clicked
         // ONLY under the same extra guards (paired negative, single
         // affirmative, approval prompt, archive context, no form
         // fields); a bare Archive in the regular UI never qualifies.
-        const ARCHIVE_BTN_RE = /^(?:archive(?: (?:item|items|post|posts|photo|photos|video|videos|story|stories|reel|reels|carousel|thread|tweet|image|images|media))?|(?:归档|封存)(?:帖子|图片|照片|视频|项目|内容|快拍|短视频|轮播图)?)$/i;
+        const ARCHIVE_BTN_RE = /^(?:archive(?: (?:item|items|post|posts|photo|photos|video|videos|story|stories|reel|reels|carousel|thread|tweet|image|images|media))?|(?:归档|歸檔|封存)(?:帖子|貼文|图片|圖片|照片|视频|影片|项目|項目|内容|內容|快拍|短视频|短視頻|轮播图|輪播圖)?)$/i;
         // Approval prompt required for an archive label: stricter than
         // publish — mere archive-question phrasing ("Archive this
         // post?", 确认归档) does NOT qualify, so a regular in-app
         // archive confirmation dialog stays manual.
-        const ARCHIVE_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:归档|封存)|需要你的允许|需要您的允许|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|访问网站|打开网站|访问该网站|允许访问|浏览网页|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+        const ARCHIVE_PROMPT_RE = /授权|授權|审批|審批|核可|权限|權限|批准|请求允许|請求允許|請求核可|请求执行|請求執行|(?:允许|允許|核可)[^，。！？]{0,24}(?:归档|歸檔|封存)|需要你的允许|需要您的允许|需要你的允許|需要您的允許|需要你的核可|需要您的核可|等待确认|等待確認|等待核可|待确认|待確認|待批准|待核可|是否(?:允许|允許|批准|核可|授权|授權|同意)|要允许|要允許|要核可|你的助手想要|你的助理想要|助手想要|助理想要|访问网站|存取網站|造訪網站|打开网站|開啟網站|访问该网站|允許存取|允许访问|浏览网页|瀏覽網頁|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
         // Approval prompt required for a publish label: PROMPT_RE minus a
         // bare "confirm"/"需要确认" (a regular "Confirm share?" dialog must
         // not qualify), plus publish-question phrasing.
-        const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:发布|发帖|上传|分享)|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|访问网站|打开网站|访问该网站|允许访问|浏览网页|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+        const PUBLISH_PROMPT_RE = /授权|授權|审批|審批|核可|权限|權限|批准|请求允许|請求允許|請求核可|请求执行|請求執行|(?:允许|允許|核可)[^，。！？]{0,24}(?:发布|發布|发帖|發帖|发文|發文|上传|上傳|分享)|需要你的允许|需要您的允许|需要你的允許|需要您的允許|需要你的核可|需要您的核可|(?:需要确认|需要確認)(?:发布|發布|分享|上传|上傳|发帖|發帖|发文|發文)|等待确认|等待確認|等待核可|待确认|待確認|待批准|待核可|是否(?:允许|允許|批准|核可|授权|授權|同意|继续|繼續|发布|發布|分享|上传|上傳|发帖|發帖|发文|發文)|(?:确认|確認)(?:发布|發布|分享|上传|上傳|发帖|發帖|发文|發文)|要允许|要允許|要核可|你的助手想要|你的助理想要|助手想要|助理想要|访问网站|存取網站|造訪網站|打开网站|開啟網站|访问该网站|允許存取|允许访问|浏览网页|瀏覽網頁|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
         // Publish/post/upload/share context, judged on card text with the
         // button-label lines removed so the buttons alone cannot supply it.
-        const PUBLISH_LABEL_CTX_RE = /发布|发帖|上传|分享|\bpublish\w*\b|\bupload\w*\b|\bpost(?:s|ing|ed)?\b|\bshar(?:e|es|ed|ing)\b/i;
-        const ARCHIVE_LABEL_CTX_RE = /归档|封存|\barchiv(?:e|es|ed|ing)\b/i;
+        const PUBLISH_LABEL_CTX_RE = /发布|發布|发帖|發帖|发文|發文|上传|上傳|分享|\bpublish\w*\b|\bupload\w*\b|\bpost(?:s|ing|ed)?\b|\bshar(?:e|es|ed|ing)\b/i;
+        const ARCHIVE_LABEL_CTX_RE = /归档|歸檔|封存|\barchiv(?:e|es|ed|ing)\b/i;
         // Detection-only labels (pending-approval badge): broader on purpose.
         // Nothing in this list is ever auto-clicked unless it also matches
         // SINGLE_APPROVE_BTN_RE above.
-        const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|允许访问|允许此网站|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
-        const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|(?:暂不|不要|不)(?:发布|发帖|上传|分享|归档|封存)|deny|decline|reject|don't (?:allow|post|publish|share|upload|archive)|do not (?:allow|post|publish|share|upload|archive)|keep|keep item|keep items|keep post|keep posts|not now|cancel|never)$/i;
+        const APPROVE_BTN_RE = /^(?:(?:允许|允許|本次允许|本次允許|本次核可|仅允许一次|僅允許一次|允许访问|允許存取|允许此网站|允許此網站|始终允许|始終允許|总是允许|總是允許|批准|核可|始终批准|始終核可|确认|確認)[^，。！？]{0,18}|同意(?:并继续|並繼續)?|(?:确认|確認)(?:授权|授權|允许|允許|核可)|(?:继续执行|繼續執行)|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
+        const REJECT_BTN_RE = /^(?:拒绝|拒絕|不允许|不允許|不批准|不核可|不同意|取消|暂不|暫不|以后再说|以後再說|(?:暂不|暫不|不要|不)(?:发布|發布|发帖|發帖|发文|發文|上传|上傳|分享|归档|歸檔|封存)|deny|decline|reject|don't (?:allow|post|publish|share|upload|archive)|do not (?:allow|post|publish|share|upload|archive)|keep|keep item|keep items|keep post|keep posts|not now|cancel|never)$/i;
+        // Muse Network privacy guard (upstream fd371bb, zh-TW terms from
+        // 9a75603): sharing personal data / accepting network invites is
+        // never auto-clicked, in either mode (see isDanger).
+        const NETWORK_PRIVACY_RE = /muse\s*network|connect\s+(?:your\s+)?muse\s+with|accept\s+(?:network\s+)?invite|share\s+(?:with|to)\s+(?:friends?|contacts?|others?|family|colleagues?)|send\s+(?:your\s+)?(?:calendar|schedule|personal|private)\s+(?:info|data|details)|external\s+contact|网络邀请|網路邀請|好友邀请|好友邀請|对外共享|對外共享|对外发送|對外發送|外部联系人|外部聯絡人|(?:共享给|共享給|分享给|分享給).{0,12}(?:好友|联系人|聯絡人|同事|家人|对方|對方)|(?:发送给|發送給).{0,12}(?:好友|联系人|聯絡人|同事|家人|对方|對方)|傳送給.{0,12}(?:好友|聯絡人|同事|家人|對方)/i;
         const clickedAt = new WeakMap();
         const clickTimes = [];
         const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
@@ -1032,21 +1036,21 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // Hard danger (Filtered): anywhere on the card, title or
         // description, this stays manual. Publishing/posting/uploading/
         // scheduling content is deliberately NOT in here any more.
-        const HARD_DANGER_RE = /注销|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|邀请|停用|封禁|格式化|覆盖|\bwipe\b|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
+        const HARD_DANGER_RE = /注销|註銷|退出登录|退出登入|登出|退出账户|退出帳戶|确认退出|確認登出|支付|付款|购买|購買|订阅|訂閱|充值|儲值|转账|轉帳|密码|密碼|更改邮箱|更改信箱|邀请|邀請|停用|封禁|格式化|覆盖|覆蓋|删除账号|刪除帳號|永久删除|永久刪除|\bwipe\b|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
         // Delete-class: blocks when it is the card's own task (title or
         // tool name), and blocks in the description too — UNLESS the
         // card is a publish/post/upload/schedule card, where a cleanup
         // step in the description ("...then remove the content folder")
         // must not veto the upload/publish the user opted into.
-        const DELETE_RE = /删除|移除|清空|\bdelete\b|\bremove\b|\btrash\b/i;
+        const DELETE_RE = /删除|刪除|移除|清空|\bdelete\b|\bremove\b|\btrash\b/i;
         // Sending to people stays manual in Filtered even on a publish
         // card (email / DM / WhatsApp / Telegram / "message to ...").
         // Posting content to a platform is not in here and passes.
-        const SEND_TO_PEOPLE_RE = /发送邮件|发送消息|\bsend (?:an? )?(?:email|message|sms|text message)\b|\bemail to\b|\bmessage to\b|\bdirect message\b|\bwhatsapp\b|\btelegram\b/i;
+        const SEND_TO_PEOPLE_RE = /发送邮件|發送郵件|发送消息|發送消息|傳送訊息|\bsend (?:an? )?(?:email|message|sms|text message)\b|\bemail to\b|\bmessage to\b|\bdirect message\b|\bwhatsapp\b|\btelegram\b/i;
         // Publish-context, judged on the card head (title + tool name)
         // only, so a description merely mentioning a post cannot turn
         // an unrelated delete card into a "publish" card.
-        const PUBLISH_RE = /发布|上传|\bpublish\w*\b|\bupload\w*\b|\bschedul\w*\b|\bposting\b|\bpost (?:to|on|this|the|a|an)\b|\bcreate (?:a |an |the )?post\b|\bposts? (?:create|publish|upload|schedule)\b|\bmedia uploads?\b/i;
+        const PUBLISH_RE = /发布|發布|上传|上傳|\bpublish\w*\b|\bupload\w*\b|\bschedul\w*\b|\bposting\b|\bpost (?:to|on|this|the|a|an)\b|\bcreate (?:a |an |the )?post\b|\bposts? (?:create|publish|upload|schedule)\b|\bmedia uploads?\b/i;
         const autoApproveMode = () => (window.__museAutoApproveMode === 'full' ? 'full'
           : window.__museAutoApproveMode === 'filtered' ? 'filtered'
           : window.__museAutoApprove === true ? 'filtered' : 'off');
@@ -1071,6 +1075,12 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           return parts.join('\n').replace(/_/g, ' ');
         };
         const isDanger = (box, txt, kind) => {
+          // Legacy single-string calls (label/context text only).
+          if (typeof box === 'string' && txt === undefined) { txt = box; box = null; }
+          txt = String(txt || '');
+          // Network-privacy guard applies in both modes, like the
+          // never-click "Always allow" rule.
+          if (NETWORK_PRIVACY_RE.test(txt.replace(/_/g, ' '))) return true;
           const extra = window.__museAutoApproveExtraDanger || '';
           if (extra && extra.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean)
             .some((w) => txt.toLowerCase().includes(w.toLowerCase()))) return true;
@@ -1084,9 +1094,9 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             // itself, not a veto. Any actual delete wording anywhere on
             // the card still blocks Filtered: pure-delete stays manual,
             // and an archive card that also deletes is not auto-clicked.
-            if (/删除|清空|\bdelete[ds]?\b|\berase[ds]?\b|\bwipe[ds]?\b|\bpurge[ds]?\b|\bdestroy(?:s|ed)?\b|\btrash(?:es|ed)?\b/i.test(norm)) return true;
+            if (/删除|刪除|清空|\bdelete[ds]?\b|\berase[ds]?\b|\bwipe[ds]?\b|\bpurge[ds]?\b|\bdestroy(?:s|ed)?\b|\btrash(?:es|ed)?\b/i.test(norm)) return true;
             if (SEND_TO_PEOPLE_RE.test(norm)) return true;
-            if (/\bshare\b[^.\n]{0,40}\bwith\b/i.test(norm) || /分享给/.test(norm)) return true;
+            if (/\bshare\b[^.\n]{0,40}\bwith\b/i.test(norm) || /分享给|分享給/.test(norm)) return true;
             return false;
           }
           const head = headOf(box, txt);
@@ -1094,7 +1104,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           const publishCtx = PUBLISH_RE.test(head);
           if (!publishCtx && DELETE_RE.test(norm)) return true;
           if (SEND_TO_PEOPLE_RE.test(norm)) return true;
-          if (!publishCtx && (/\bshare\b[^.\n]{0,40}\bwith\b/i.test(norm) || /分享给/.test(norm))) return true;
+          if (!publishCtx && (/\bshare\b[^.\n]{0,40}\bwith\b/i.test(norm) || /分享给|分享給/.test(norm))) return true;
           return false;
         };
         const isNotHidden = (el) => {
@@ -1113,7 +1123,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // visibility is still enforced, and every label/scope/
         // danger rule still applies.
         const hasLayout = () => {
-          try { return (window.innerWidth || 0) > 0 && (window.innerHeight || 0) > 0; }
+          try { return (window.innerWidth || 0) >= 100 && (window.innerHeight || 0) >= 100; }
           catch (_) { return true; }
         };
         const isClickable = (b) => {
@@ -1213,7 +1223,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // small bar that says a task needs review, or label itself
         // "A task needs review". Global "Needs review" / Approvals
         // nav entries are the panel entry below, not this bar.
-        const REVIEW_BAR_RE = /\b(?:a task|this task|task|an? (?:approval|request)|approval|request) needs (?:your )?review\b|\btasks need (?:your )?review\b|\b\d+\s+tasks? needs? (?:your )?review\b|\bneeds your review\b|\bwaiting for (?:your )?(?:review|approval|confirmation)\b|\bawaiting (?:your )?(?:review|approval)\b|\bpending (?:approval|review)\b|需要审核|待审核|等待确认|待确认/i;
+        const REVIEW_BAR_RE = /\b(?:a task|this task|task|an? (?:approval|request)|approval|request) needs (?:your )?review\b|\btasks need (?:your )?review\b|\b\d+\s+tasks? needs? (?:your )?review\b|\bneeds your review\b|\bwaiting for (?:your )?(?:review|approval|confirmation)\b|\bawaiting (?:your )?(?:review|approval)\b|\bpending (?:approval|review)\b|需要审核|需要審核|待审核|待審核|等待确认|等待確認|待确认|待確認/i;
         const isInSheetScope = (el) => {
           let node = el;
           for (let depth = 0; depth < 8 && node && node !== document.body; depth++) {
@@ -1316,8 +1326,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                 if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
                   const ctxTxt = (parent.textContent || '').trim();
                   if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt) && !isDanger(ctxTxt)) {
-                    const preferred = siblingBtns.find((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b)) && !isDanger(getLbl(b))) || ab;
-                    return preferred;
+                    return fingerprintOf(ctxTxt);
                   }
                 }
                 parent = parent.parentElement;
@@ -1576,6 +1585,154 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           try { window.__museAutoApproveObserver.observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
         }
 
+
+        // Text-selection floating quote reply button inside Muse single chat
+        (() => {
+          if (window.__museQuotePopInstalled) return;
+          window.__museQuotePopInstalled = true;
+          let __qText = '';
+          let __qTimer = null;
+          const ensureQuotePop = () => {
+            let btn = document.getElementById('__muse_quote_pop__');
+            if (btn) return btn;
+            btn = document.createElement('button');
+            btn.id = '__muse_quote_pop__';
+            btn.type = 'button';
+            btn.textContent = '↩ 引用回复';
+            Object.assign(btn.style, {
+              position: 'fixed', zIndex: '2147483645', display: 'none', alignItems: 'center', gap: '4px',
+              padding: '6px 12px', borderRadius: '999px', border: '1px solid rgba(255,255,255,0.16)',
+              background: 'rgba(20, 23, 31, 0.94)', color: '#ffffff', fontSize: '12.5px', fontWeight: '500',
+              lineHeight: '1.2', cursor: 'pointer', boxShadow: '0 8px 24px rgba(0,0,0,0.28)',
+              userSelect: 'none', WebkitUserSelect: 'none', transform: 'translateX(-50%)',
+              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+            });
+            btn.addEventListener('mousedown', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+            });
+            btn.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const text = __qText;
+              hideQuotePop();
+              if (text) insertQuotedText(text);
+            });
+            document.documentElement.appendChild(btn);
+            return btn;
+          };
+          const hideQuotePop = () => {
+            __qText = '';
+            const btn = document.getElementById('__muse_quote_pop__');
+            if (btn && btn.style.display !== 'none') btn.style.display = 'none';
+          };
+          const isInsideEditable = (node) => {
+            let cur = node && node.nodeType === 1 ? node : node?.parentElement;
+            while (cur) {
+              if (cur.id === '__muse_quote_pop__' || cur.id === '__muse_slash_palette__') return true;
+              const tag = (cur.tagName || '').toUpperCase();
+              if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+              if (cur.getAttribute?.('contenteditable') === 'true' || cur.getAttribute?.('role') === 'textbox') return true;
+              cur = cur.parentElement;
+            }
+            return false;
+          };
+          const findComposer = () => {
+            const cands = Array.from(document.querySelectorAll('textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"], [contenteditable="true"]'));
+            let best = null;
+            let bestScore = -1;
+            for (const el of cands) {
+              if (el.closest?.('#__muse_quote_pop__, #__muse_slash_palette__')) continue;
+              const r = el.getBoundingClientRect();
+              if (r.width < 80 || r.height < 18 || r.bottom <= 0 || r.top >= window.innerHeight) continue;
+              const score = r.top * 2 + r.width;
+              if (score > bestScore) { bestScore = score; best = el; }
+            }
+            return best;
+          };
+          const insertQuotedText = (raw) => {
+            const cleaned = String(raw || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+            if (!cleaned) return;
+            const clipped = cleaned.length > 600 ? cleaned.slice(0, 600) + '…' : cleaned;
+            const quoteBlock = clipped.split('\n').map((l) => '> ' + l).join('\n') + '\n\n';
+            const composer = findComposer();
+            if (!composer) return;
+            composer.focus();
+            if (composer.tagName === 'TEXTAREA') {
+              const cur = composer.value || '';
+              const nextVal = cur.trim() ? (quoteBlock + cur) : quoteBlock;
+              const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+              if (desc && desc.set) desc.set.call(composer, nextVal); else composer.value = nextVal;
+              composer.dispatchEvent(new Event('input', { bubbles: true }));
+              try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+              try { composer.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
+            } else {
+              const cur = (composer.innerText || composer.textContent || '').trim();
+              const nextVal = cur ? (quoteBlock + cur) : quoteBlock;
+              let applied = false;
+              try {
+                document.execCommand('selectAll', false, null);
+                applied = document.execCommand('insertText', false, nextVal);
+              } catch (_) {}
+              if (!applied || !(composer.textContent || '').includes(clipped.slice(0, 12))) {
+                composer.textContent = nextVal;
+                composer.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+              try {
+                const range = document.createRange();
+                range.selectNodeContents(composer);
+                range.collapse(false);
+                const sel = window.getSelection();
+                if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+              } catch (_) {}
+            }
+          };
+          const updateQuotePop = () => {
+            try {
+              const sel = window.getSelection();
+              if (!sel || sel.isCollapsed || sel.rangeCount === 0) { hideQuotePop(); return; }
+              if (isInsideEditable(sel.anchorNode) || isInsideEditable(sel.focusNode)) { hideQuotePop(); return; }
+              const text = (sel.toString() || '').trim();
+              if (text.length < 2 || text.length > 2000) { hideQuotePop(); return; }
+              const rect = sel.getRangeAt(0).getBoundingClientRect();
+              if (!rect || (rect.width < 2 && rect.height < 2)) { hideQuotePop(); return; }
+              __qText = text;
+              const btn = ensureQuotePop();
+              const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
+              btn.textContent = lang.startsWith('en') ? '↩ Quote' : '↩ 引用回复';
+              const cx = Math.max(64, Math.min(window.innerWidth - 64, rect.left + rect.width / 2));
+              const top = rect.top > 48 ? (rect.top - 38) : Math.min(window.innerHeight - 44, rect.bottom + 8);
+              btn.style.left = Math.round(cx) + 'px';
+              btn.style.top = Math.round(top) + 'px';
+              btn.style.display = 'inline-flex';
+            } catch (_) {
+              hideQuotePop();
+            }
+          };
+          const scheduleQuotePop = () => {
+            if (__qTimer) clearTimeout(__qTimer);
+            __qTimer = setTimeout(() => { __qTimer = null; updateQuotePop(); }, 60);
+          };
+          document.addEventListener('mouseup', (ev) => {
+            if (ev.target && ev.target.closest?.('#__muse_quote_pop__')) return;
+            scheduleQuotePop();
+          });
+          document.addEventListener('keyup', (ev) => {
+            if (ev.key === 'Escape') { hideQuotePop(); return; }
+            if (ev.shiftKey) scheduleQuotePop();
+          });
+          document.addEventListener('mousedown', (ev) => {
+            if (ev.target && ev.target.closest?.('#__muse_quote_pop__')) return;
+            hideQuotePop();
+          });
+          document.addEventListener('scroll', hideQuotePop, true);
+          document.addEventListener('selectionchange', () => {
+            try {
+              const sel = window.getSelection();
+              if (!sel || sel.isCollapsed) hideQuotePop();
+            } catch (_) {}
+          });
+        })();
 
         // Quick /slash Skill palette inside Muse composer
         const ensurePalette = () => {
@@ -2713,7 +2870,7 @@ pub fn build_group_send_js_with_recovery(
         try {
           if (!preserveExistingJob && typeof MutationObserver === 'function') {
             const obs = new MutationObserver(() => { jobRec.lastDomMutAt = Date.now(); });
-            obs.observe(getSearchRoot(), { childList: true, subtree: true, characterData: true });
+            obs.observe(getSearchRoot(), { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-busy', 'class', 'data-state'] });
             jobRec.observer = obs;
           }
         } catch (_) {}
@@ -3334,16 +3491,7 @@ pub fn build_group_poll_js(
           diagState.candidateSourceThreadIdMasked = maskThreadId(expectedThreadId || sampledThreadId);
           const nowMs = Date.now();
           const stableMs = nowMs - (job.lastChangedAt || job.startedAt || nowMs);
-          const isAsync = Boolean(adapter.asyncAgent);
-          const mismatchDoneMs = isAsync
-            ? ((job.lastText || '').length < 80 ? 45000 : 30000)
-            : 22000;
           const diag = makeDiag(['url_mismatch'], stableMs, false);
-          if (job.lastText && stableMs >= mismatchDoneMs) {
-            if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
-            delete window.__museGroupJobs[jobId];
-            return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag });
-          }
           return JSON.stringify({ state: 'streaming', text: job.lastText || '', transient: true, error: '', diag });
         }
 
@@ -3541,9 +3689,12 @@ pub fn build_group_poll_js(
           const joined = lines.join(' ');
           if (/(?:成功了|完成了|已完成|結論是|结论是|答案是|結果是|结果是|可以|不行|是|否)[。！？.!?]?$/.test(joined) && joined.length <= 40) return false;
           if (/^-?\d+(?:[.,]\d+)?(?:\s*(?:元|%|秒|分鐘|分钟|小時|小时))?[。！？.!?]?$/.test(joined)) return false;
-          return /^(?:我先|我來|我来|讓我先|让我先|先來|先来)[^。！？!?]{2,120}(?:再|然後|然后|接著|接着|之後|之后|並|并|，|,)[^。！？!?]{2,100}[。！？.!?]?$/.test(joined)
-            || /^(?:我先|我來|我来|讓我先|让我先)(?:對照|对照|查看|檢查|检查|確認|确认|分析|整理|搜尋|搜索|查詢|查询|讀取|读取|閱讀|阅读|處理|处理|核對|核对|審查|审查|研究|比較|比较)[^。！？!?]{2,140}[。！？.!?]?$/.test(joined)
-            || /^(?:Let me first|I'll first|I will first|First,? let me)\b[^.!?]{4,160}(?:then|and then|before)\b[^.!?]{2,120}[.!?]?$/i.test(joined);
+          const optAddr = '(?:(?:好的|收到|明白|了解|沒問題|没问题|好|行|OK|Okay|老闆|老板|大佬|指揮官|指挥官)[，,、:：\\s]+)?';
+          const leadRe = new RegExp('^' + optAddr + '(?:我先|我來|我来|讓我先|让我先|先來|先来|我現在先|我现在先|我會先|我会先|馬上先|马上先)[^。！？!?]{2,120}(?:再|然後|然后|接著|接着|之後|之后|並|并|，|,)[^。！？!?]{2,100}[。！？.!?…]*$');
+          const verbRe = new RegExp('^' + optAddr + '(?:我|讓我|让我)(?:現在|现在|馬上|马上)?(?:會先|会先|先|來|来|正在)(?:對照|对照|查看|檢查|检查|確認|确认|分析|整理|搜尋|搜索|查詢|查询|讀取|读取|閱讀|阅读|處理|处理|核對|核对|覆核|複核|復核|復查|复查|核查|審查|审查|研究|比較|比较|比對|比对|盤點|盘点|梳理|查證|查证|驗證|验证|翻查|排查|調閱|调阅|檢視|检视|逐條|逐条|拉取)[^。！？!?]{1,140}[。！？.!?…]*$');
+          return leadRe.test(joined)
+            || verbRe.test(joined)
+            || /^(?:(?:Sure|Got it|Understood|Okay|OK|Boss)[,:\s]+)?(?:Let me first|I'll first|I will first|First,? let me|I'm going to first|Let me check|Let me verify|Let me review)\b[^.!?]{4,160}[.!?…]*$/i.test(joined);
         };
         const stripLeadingPreamble = (txt) => {
           const s = (txt || '').trim();
@@ -3637,6 +3788,13 @@ pub fn build_group_poll_js(
           const nested = el.querySelectorAll('[data-message-author-role], [data-role], [data-testid="message-bubble"], [data-testid="message-text"], article').length;
           return nested > 1;
         };
+        const isShortUiRoleButton = (el) => {
+          const rb = el && el.closest ? el.closest('[role="button"]') : null;
+          if (!rb) return false;
+          if (rb.querySelector && rb.querySelector('p, pre, table, li, blockquote')) return false;
+          const txt = (rb.textContent || '').trim();
+          return txt.length <= 80;
+        };
         const extractCleanText = (rootNode, skipChrome) => {
           if (!rootNode) return '';
           const skipSel = skipChrome
@@ -3652,7 +3810,7 @@ pub fn build_group_poll_js(
               const v = n.nodeValue;
               if (!v || !v.trim()) continue;
               const p = n.parentElement;
-              if (!p || (skipChrome && composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel))) continue;
+              if (!p || (skipChrome && composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel)) || (skipChrome && isShortUiRoleButton(p))) continue;
               if (skipChrome && isOutOfColBounds(p)) continue;
               const row = p.closest ? p.closest('tr') : null;
               const cell = p.closest ? p.closest('td, th') : null;
@@ -3796,14 +3954,6 @@ pub fn build_group_poll_js(
             cur = cur.parentElement;
           }
         }
-
-        const isShortUiRoleButton = (el) => {
-          const rb = el && el.closest ? el.closest('[role="button"]') : null;
-          if (!rb) return false;
-          if (rb.querySelector && rb.querySelector('p, pre, table, li, blockquote')) return false;
-          const txt = (rb.textContent || '').trim();
-          return txt.length <= 80;
-        };
 
         const extractAfterUserTurn = (rootNode, turnBox) => {
           if (!rootNode || !turnBox) return { text: '', hasFreshDom: false };
@@ -3965,14 +4115,6 @@ pub fn build_group_poll_js(
           const nowMs2 = Date.now();
           const stableMs2 = nowMs2 - (job.lastChangedAt || job.startedAt || nowMs2);
           const diag2 = makeDiag(['url_mismatch'], stableMs2, false);
-          const mismatchDoneMs2 = adapter.asyncAgent
-            ? ((job.lastText || '').length < 80 ? 45000 : 30000)
-            : 22000;
-          if (job.lastText && stableMs2 >= mismatchDoneMs2) {
-            if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
-            delete window.__museGroupJobs[jobId];
-            return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag: diag2 });
-          }
           return JSON.stringify({ state: 'streaming', text: job.lastText || '', transient: true, error: '', diag: diag2 });
         }
         // v6.2: stillUnsent must not permanently block sampling. The
@@ -4104,6 +4246,9 @@ pub fn build_group_poll_js(
         const effectiveGenerating = isGenerating || recentDomMut;
         diagState.generating = effectiveGenerating;
 
+        const composerEnabled = Boolean(activeComposer && !activeComposer.disabled && activeComposer.getAttribute('aria-disabled') !== 'true' && activeComposer.getAttribute('aria-busy') !== 'true');
+        const positiveIdle = !strongGenerating && !netGenerating && (sendBtns.length > 0 || composerEnabled);
+
         if (job.lastText) {
           const trimmedLines = job.lastText.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
           const lastLine = trimmedLines.length ? trimmedLines[trimmedLines.length - 1] : '';
@@ -4113,23 +4258,27 @@ pub fn build_group_poll_js(
           const neededStableMs = isAsyncAgent
             ? (looksIncomplete ? 15000 : (job.lastText.length < 80 ? 12000 : 6000))
             : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
-          // v6.1 escape hatches: job.lastText is never preamble-only
-          // (cleanChrome treats preamble as transient), so a stable
-          // non-preamble candidate may finish despite weak signals, and
-          // even a possibly-false-positive strong signal cannot block
-          // forever. Short answers keep longer windows than long finals.
+          // v7.2: require positive idle evidence before weak/strong escapes on
+          // async agents so a >60s tool call after a short preamble never
+          // finalizes prematurely; keep a 180s deadlock guard for real finals.
           const weakEscapeMs = isAsyncAgent
             ? Math.max(neededStableMs, job.lastText.length < 80 ? 20000 : 15000)
             : Math.max(neededStableMs + 3000, 4200);
           const strongEscapeMs = isAsyncAgent
             ? (job.lastText.length < 80 ? 60000 : 45000)
             : 22000;
+          const deadlockEscapeMs = 180000;
           const diag = makeDiag(genSignals, stableMs, anchorConfirmed);
-          if (
+          const canFinishAsync =
+            (!effectiveGenerating && (positiveIdle || !activeComposer) && stableMs >= neededStableMs)
+            || (!strongGenerating && !netGenerating && positiveIdle && stableMs >= weakEscapeMs)
+            || (!strongGenerating && !netGenerating && stableMs >= strongEscapeMs)
+            || (stableMs >= deadlockEscapeMs && !recentDomMut && !netGenerating && job.lastText.length >= 80 && !isPreambleProgressOnly(job.lastText));
+          const canFinishSync =
             (!effectiveGenerating && stableMs >= neededStableMs)
             || (!strongGenerating && stableMs >= weakEscapeMs)
-            || stableMs >= strongEscapeMs
-          ) {
+            || stableMs >= strongEscapeMs;
+          if (isAsyncAgent ? canFinishAsync : canFinishSync) {
             cleanupJob();
             return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag });
           }
@@ -4556,6 +4705,7 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
       if (!rootNode || !rootNode.querySelectorAll) return imgs;
       const nodes = rootNode.tagName === 'IMG' ? [rootNode] : Array.from(rootNode.querySelectorAll('img'));
       for (const img of nodes) {
+        if (img.closest && img.closest('form, [contenteditable], [class*="composer" i], [data-testid*="attachment" i], [data-testid*="upload" i]')) continue;
         const src = img.currentSrc || img.src || '';
         if (!src || (!src.startsWith('http') && !src.startsWith('data:image/') && !src.startsWith('blob:'))) continue;
         const r = img.getBoundingClientRect();
@@ -6301,3 +6451,76 @@ pub fn scan_scheduled_tasks_js(skip_refresh: bool) -> String {
 }})();"####
   )
 }
+
+/// Synchronously snapshots up to 2 AI-generated images from the latest assistant turn
+/// (strictly excluding user-uploaded reference images and composer attachments) as JPEG
+/// data URLs so group chat relays (A2A / Commander) can automatically pass generated media
+/// to the next member's turn.
+pub const EXTRACT_LATEST_ASSISTANT_IMAGES_DATA_URLS_JS: &str = r####"(() => {
+  try {
+    const isVis = (el, minW = 80, minH = 60) => {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < minW || r.height < minH) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.02) return false;
+      } catch (_) {}
+      return true;
+    };
+    const root = document.querySelector('main, [role="main"]') || document.body;
+    const USER_BUBBLE_SEL = '[data-message-author-role="user"], [data-role="user"], [data-testid*="user-message" i], [data-testid*="user_message" i], [class*="user-message" i], [class*="userMessage" i]';
+    const UPLOAD_EXCLUDE_SEL = 'nav, aside, header, footer, form, [contenteditable], [class*="composer" i], [class*="attachment" i], [data-testid*="attachment" i], [data-testid*="upload" i]';
+    const userNodes = Array.from(root.querySelectorAll(USER_BUBBLE_SEL)).filter((el) => isVis(el, 20, 12));
+    const lastUser = userNodes.length ? userNodes[userNodes.length - 1] : null;
+    const isAfterLastUser = (el) => {
+      if (!lastUser) return true;
+      if (lastUser === el || lastUser.contains(el)) return false;
+      return Boolean(lastUser.compareDocumentPosition(el) & 4);
+    };
+    const candidates = Array.from(root.querySelectorAll('img')).filter((img) => {
+      if (img.closest(UPLOAD_EXCLUDE_SEL)) return false;
+      if (img.closest(USER_BUBBLE_SEL)) return false;
+      if (!isAfterLastUser(img)) return false;
+      if (!isVis(img, 100, 70)) return false;
+      if (!img.complete || (img.naturalWidth || 0) < 140 || (img.naturalHeight || 0) < 90) return false;
+      return true;
+    });
+    const images = [];
+    const seen = new Set();
+    for (const img of candidates) {
+      const key = img.currentSrc || img.src || '';
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      try {
+        const sw = img.naturalWidth || 0;
+        const sh = img.naturalHeight || 0;
+        if (!sw || !sh) continue;
+        const maxSide = 1024;
+        const scale = Math.min(1, maxSide / Math.max(sw, sh));
+        const cw = Math.max(1, Math.round(sw * scale));
+        const ch = Math.max(1, Math.round(sh * scale));
+        const c = document.createElement('canvas');
+        c.width = cw;
+        c.height = ch;
+        const ctx = c.getContext('2d');
+        if (!ctx) continue;
+        ctx.drawImage(img, 0, 0, cw, ch);
+        const dataUrl = c.toDataURL('image/jpeg', 0.84);
+        if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length > 1800000) continue;
+        images.push({
+          name: `relay-output-${images.length + 1}.jpg`,
+          mimeType: 'image/jpeg',
+          dataUrl,
+          size: Math.round((dataUrl.length * 3) / 4)
+        });
+        if (images.length >= 2) break;
+      } catch (_) {
+        // Cross-origin tainted canvas: skip gracefully
+      }
+    }
+    return JSON.stringify({ ok: true, images });
+  } catch (err) {
+    return JSON.stringify({ ok: false, images: [], error: String(err && (err.message || err)) });
+  }
+})();"####;

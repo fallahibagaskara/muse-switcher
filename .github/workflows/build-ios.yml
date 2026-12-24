@@ -16,7 +16,7 @@ on:
 jobs:
   build-ios:
     name: Build iOS app (simulator, unsigned)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
