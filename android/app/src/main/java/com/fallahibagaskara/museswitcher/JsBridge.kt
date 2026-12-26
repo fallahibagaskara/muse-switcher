@@ -79,6 +79,9 @@ class Scripts(private val context: Context) {
     /** Floating quote-reply pill (upstream cd98a53, touch-adapted);
      *  identical script to iOS QuoteReplyScript. */
     val quoteReply: String = asset("quote-reply.js")
+    /** Reading-history scroll guard (upstream cb5e8d2, ported);
+     *  identical script to iOS ScrollGuardScript. */
+    val scrollGuard: String = asset("scroll-guard.js")
     val raf: String = asset("raf.js")
     val netHook: String = asset("nethook.js")
     val wake: String = asset("wake.js")

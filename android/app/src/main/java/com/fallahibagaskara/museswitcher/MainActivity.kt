@@ -1196,6 +1196,9 @@ class MainActivity : Activity() {
         var deckIndex = 0
         var deckAnimating = false
         val gridCardViews = mutableListOf<Pair<View, String>>()
+        // Grid rows + their spacers, toggled with the no-match
+        // state so an empty search leaves no titled empty grid.
+        val gridRowViews = mutableListOf<Pair<View, View>>()
         val dotsRow = ui.row()
         val indicator = ui.label("1/${visible.size}", 12f, ui.muted, true, translate = false)
         var deckOffset = 0f
@@ -1583,10 +1586,24 @@ class MainActivity : Activity() {
         // untouched, same as the old dashboard).
         val noSearchLabel = ui.mutedLabel("", 13f)
         noSearchLabel.gravity = Gravity.CENTER
-        val noSearchResults = ui.cardView(noSearchLabel)
+        // Visible way out of the empty state, same as iOS: not
+        // only the small clear circle in the search bar. The
+        // search field itself is created below and wired in via
+        // this reference (Android never hid the bar, but the
+        // deck/grid chrome stayed behind — see applyAccountSearch).
+        var searchInputRef: android.widget.EditText? = null
+        val noSearchClear = ui.textButton("Clear search") {
+            searchInputRef?.setText("")
+        }
+        noSearchClear.gravity = Gravity.CENTER
+        val noSearchInner = ui.column(noSearchLabel, ui.spacer(8), noSearchClear)
+        noSearchInner.gravity = Gravity.CENTER_HORIZONTAL
+        val noSearchResults = ui.cardView(noSearchInner)
         noSearchResults.visibility = View.GONE
         val noSearchSpacer = ui.spacer(16)
         noSearchSpacer.visibility = View.GONE
+        var gridHeadRef: View? = null
+        var gridHeadSpacerRef: View? = null
         val allCardsTitle = ui.title("All cards", 20f)
         val allCardsCount = ui.countPill("${visible.size}")
         fun applyAccountSearch() {
@@ -1613,6 +1630,27 @@ class MainActivity : Activity() {
                 noSearchResults.visibility = View.GONE
             }
             noSearchSpacer.visibility = noSearchResults.visibility
+            // No-match chrome parity with iOS: hide the deck
+            // indicator (0/0 + dead chevrons) and the titled
+            // empty grid; the search bar above always stays.
+            val chrome = if (shown == 0) View.GONE else View.VISIBLE
+            indRow.visibility = chrome
+            gridHeadRef?.visibility = chrome
+            gridHeadSpacerRef?.visibility = chrome
+            for ((row, spacer) in gridRowViews) {
+                // A row whose two cells are both filtered out
+                // collapses with its spacer, partial or empty.
+                // Count real cells only: the odd-count pad
+                // spacer in the last row is always VISIBLE.
+                val anyVisible = row is android.view.ViewGroup &&
+                    gridCardViews.any { (cell, _) ->
+                        cell.parent === row &&
+                            cell.visibility == View.VISIBLE
+                    }
+                val rowChrome = if (anyVisible) View.VISIBLE else View.GONE
+                row.visibility = rowChrome
+                spacer.visibility = rowChrome
+            }
         }
         // iOS searchBar: card surface radius 20, padding 12x10,
         // magnifier, placeholder, clear circle only with text.
@@ -1623,6 +1661,7 @@ class MainActivity : Activity() {
         searchRow.addView(ui.searchIcon())
         val searchInput = ui.input(
             "Search accounts by name or email", accountSearchQuery)
+        searchInputRef = searchInput
         searchInput.background = null
         searchInput.textSize = 17f
         searchInput.setPadding(ui.dp(8), ui.dp(6), ui.dp(4), ui.dp(6))
@@ -1674,14 +1713,19 @@ class MainActivity : Activity() {
         gridHead.addView(allCardsTitle)
         gridHead.addView(allCardsCount, ui.lp(ui.wrap, start = 8))
         col.addView(gridHead)
-        col.addView(ui.spacer(12))
+        gridHeadRef = gridHead
+        val gridHeadSpacer = ui.spacer(12)
+        col.addView(gridHeadSpacer)
+        gridHeadSpacerRef = gridHeadSpacer
         var gridRow: LinearLayout? = null
         visible.forEachIndexed { index, acc ->
             if (index % 2 == 0) {
                 gridRow = ui.row()
                 gridRow!!.gravity = Gravity.TOP
                 col.addView(gridRow)
-                col.addView(ui.spacer(12))
+                val rowSpacer = ui.spacer(12)
+                col.addView(rowSpacer)
+                gridRowViews.add(Pair(gridRow!!, rowSpacer))
             }
             val cellInner = ui.column()
             val headRow = ui.row()

@@ -99,6 +99,23 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.9
+
+- **Search empty-state fix (iOS + Android)** — a search with no matches
+  no longer removes the search bar and account deck; Clear search /
+  Show all accounts brings everything back without restarting the app.
+- **Upstream v1.9.8 + `edf937b` selective wave (cherry-picked and
+  credited)** — reading-history scroll guard on all four platforms,
+  Windows single-instance with wake-existing-window, Windows NSIS
+  passive auto-upgrade (`/P /R`) after SHA-256 verification, 7 MiB
+  multi-image pre-compression budget with fast attachment-rejection
+  detection (mobile already compressed stricter: max 1280px and
+  900 KB per image), audit fixes, and a topbar version/updates hub
+  without the GitHub Star prompt. The weekly video-limit switcher was
+  not taken (it needs the skipped Batch pipeline); MCP, sponsor/site,
+  Telegram, Muse Code and Prefer Always Allow remain skipped, and
+  "Always allow" is still never auto-clicked.
+
 ### New in v1.8.8
 
 - **Stabilization + Health check** — Settings on macOS, Windows, iOS

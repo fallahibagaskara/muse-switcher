@@ -498,6 +498,12 @@ struct DashboardView: View {
                         updateChip(update)
                             .padding(.horizontal, 16)
                     }
+                    // The search bar lives OUTSIDE the empty/results
+                    // branch, in one fixed slot: when a query matches
+                    // nothing ("hh") the deck and grid go away but the
+                    // bar — with its clear button and keyboard focus —
+                    // stays, so the user is never trapped on the
+                    // no-match card with no way back (2026-12-26).
                     if filteredAccounts.isEmpty {
                         noMatchState
                             .padding(.horizontal, 16)
@@ -511,8 +517,10 @@ struct DashboardView: View {
                             menu: { AnyView(accountMenu($0)) }
                         )
                         .padding(.horizontal, 16)
-                        searchBar
-                            .padding(.horizontal, 16)
+                    }
+                    searchBar
+                        .padding(.horizontal, 16)
+                    if !filteredAccounts.isEmpty {
                         allCardsGrid
                             .padding(.horizontal, 16)
                     }
@@ -963,6 +971,21 @@ struct DashboardView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+            }
+            // A visible way out of the empty state, not only the
+            // small clear circle in the search bar.
+            if !accountSearch.isEmpty {
+                Button(L("Clear search")) {
+                    accountSearch = ""
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.top, 6)
+            } else if showActiveOnly {
+                Button(L("Show all accounts")) {
+                    showActiveOnly = false
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.top, 6)
             }
         }
         .frame(maxWidth: .infinity)

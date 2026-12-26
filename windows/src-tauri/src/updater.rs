@@ -418,8 +418,12 @@ where
     let _ = std::fs::remove_file(&out_path);
     return Err(last_err);
   }
-  on_progress(0.99, format!("SHA-256 verified ({}...), starting installer…", &actual_sha256[..10]));
+  on_progress(0.99, format!("SHA-256 verified ({}...), starting passive auto-upgrade…", &actual_sha256[..10]));
+  // /P = Tauri NSIS passive mode (progress bar only, no Next/Finish clicks);
+  // /R = automatically relaunch Muse Switcher after upgrade completes.
   Command::new(&out_path)
+    .arg("/P")
+    .arg("/R")
     .spawn()
     .map_err(|e| format!("无法启动安装程序：{e}"))?;
   Ok(out_path)

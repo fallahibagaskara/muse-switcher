@@ -750,6 +750,12 @@ class WebViewManager(
                     view, scripts.quoteReply,
                     setOf("https://muse.ai", "https://*.muse.ai")
                 )
+                // Reading-history scroll guard (upstream cb5e8d2,
+                // ported): main view only, like the quote pill.
+                WebViewCompat.addDocumentStartJavaScript(
+                    view, scripts.scrollGuard,
+                    setOf("https://muse.ai", "https://*.muse.ai")
+                )
             }
             // Blob capture BEFORE any page script can create a download
             // blob. All origins: a blob download can start on any page
@@ -1796,6 +1802,8 @@ class WebViewManager(
                         aa?.autoApproveFull ?: false), null)
                 // Quote pill late-inject fallback (idempotent).
                 view.evaluateJavascript(scripts.quoteReply, null)
+                // Scroll guard late-inject fallback (idempotent).
+                view.evaluateJavascript(scripts.scrollGuard, null)
             }
             // Re-apply the stored opt-in (document-start may carry a value
             // baked in before a toggle) and collect queued clicks.

@@ -353,7 +353,33 @@
       return JSON.stringify({ ok: true, status: 'already_sent', stage: 'dedupe', error: '', recovered: true });
     }
 
-    composer.focus();
+    // Fast attachment-rejection detection (upstream f5bbefa + audit a6bd6b6,
+    // adapted to the fork's group-send path; pre-existing toasts are ignored).
+    const ATTACH_REJECT_RE = /(?:too\s+large\s+to\s+attach|file\s+(?:is\s+)?too\s+large|exceeds?\s+(?:the\s+)?(?:size\s+)?limit|terlalu\s+besar|melebihi\s+(?:batas|ukuran)|附件过大|图片过大|文件过大|超出.*大小限制|檔案過大|圖片過大|파일이\s*너무\s*큽니다)/i;
+    const collectVisibleRejects = () => {
+      const out = [];
+      const nodes = document.querySelectorAll('[role="alert"], [role="status"], [class*="toast" i], [class*="error" i]');
+      for (const n of nodes) {
+        if (!n || !n.isConnected || n.getAttribute('aria-hidden') === 'true') continue;
+        const r = n.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        try {
+          const st = getComputedStyle(n);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.05) continue;
+        } catch (_) {}
+        const txt = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length <= 240 && ATTACH_REJECT_RE.test(txt)) out.push(txt);
+      }
+      return out;
+    };
+    const preExistingRejects = new Set(collectVisibleRejects());
+    const findNewAttachmentRejection = () => {
+      for (const txt of collectVisibleRejects()) {
+        if (!preExistingRejects.has(txt)) return txt;
+      }
+      return '';
+    };
+    composer.focus({ preventScroll: true });
     let attachedImagesCount = 0;
     if (!skipInject && Array.isArray(attachments) && attachments.length > 0) {
       try {
@@ -382,6 +408,13 @@
           }
         }
       } catch (_) {}
+    }
+    if (attachedImagesCount > 0) {
+      const immediateReject = findNewAttachmentRejection();
+      if (immediateReject) {
+        delete window.__museGroupJobs[jobId];
+        return JSON.stringify({ ok: false, status: 'attachment_rejected', stage: 'attach', error: 'Attachment rejected by Muse: ' + immediateReject, attachmentRejected: true });
+      }
     }
     if (skipInject) {
       // v6.3: prompt already in composer; do not rewrite it.
@@ -456,7 +489,7 @@
     };
     const dispatchEnter = () => {
       try {
-        composer.focus();
+        composer.focus({ preventScroll: true });
         ['keydown', 'keypress', 'keyup'].forEach((evType) => {
           composer.dispatchEvent(new KeyboardEvent(evType, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
         });
@@ -478,6 +511,7 @@
     const trySubmit = (attempt) => {
       try {
         if (submitClicked) return;
+            if (attachedImagesCount > 0 && findNewAttachmentRejection()) return;
         if (adapter.preferEnterSubmit && attempt === 0) {
           submitClicked = true;
           dispatchEnter();
@@ -496,7 +530,7 @@
         const sendBtn = findSendBtn(attempt >= 8);
         if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
           submitClicked = true;
-          composer.focus();
+          composer.focus({ preventScroll: true });
           clickSendButton(sendBtn);
           setTimeout(() => {
             try {

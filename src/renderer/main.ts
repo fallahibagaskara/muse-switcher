@@ -408,7 +408,12 @@ function decodeUtf8Base64(b64: string): string {
   }
 }
 
-async function compressImageFileToAttachment(file: File): Promise<GroupChatAttachment | null> {
+const MAX_GROUP_ATTACHMENTS_TOTAL_BYTES = 7 * 1024 * 1024; // Safe 7 MiB inline budget under Muse's 8 MiB composer limit
+
+async function compressImageFileToAttachment(
+  file: File,
+  targetBudgetBytes: number = 1_800_000
+): Promise<GroupChatAttachment | null> {
   const allowed = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"];
   const rawType = (file.type || "").toLowerCase();
   if (rawType && !allowed.includes(rawType)) {
@@ -427,29 +432,46 @@ async function compressImageFileToAttachment(file: File): Promise<GroupChatAttac
     return null;
   }
 
-  // Compress large non-GIF images so store JSON and multimodal API payloads stay fast
+  // Progressively compress non-GIF images to fit safely inside Muse's 8 MiB multi-image composer budget
   let finalDataUrl = rawDataUrl;
   let finalMime = mime;
-  if (mime !== "image/gif" && (file.size > 900_000 || rawDataUrl.length > 1_200_000)) {
+  const maxDataUrlLen = Math.max(480_000, Math.round((targetBudgetBytes * 4) / 3));
+  const needsCompress =
+    mime !== "image/gif" && (file.size > 900_000 || rawDataUrl.length > Math.min(1_200_000, maxDataUrlLen));
+  if (needsCompress) {
+    const passes: Array<{ maxDim: number; quality: number }> = [
+      { maxDim: 1600, quality: 0.85 },
+      { maxDim: 1280, quality: 0.78 },
+      { maxDim: 960, quality: 0.72 },
+    ];
     const compressed = await new Promise<string>((resolve) => {
       const img = new Image();
       img.onload = () => {
         try {
-          const maxDim = 1600;
-          let w = img.naturalWidth || 800;
-          let h = img.naturalHeight || 600;
-          if (w > maxDim || h > maxDim) {
-            const scale = maxDim / Math.max(w, h);
-            w = Math.max(1, Math.round(w * scale));
-            h = Math.max(1, Math.round(h * scale));
+          const nw = img.naturalWidth || 800;
+          const nh = img.naturalHeight || 600;
+          let best = "";
+          for (const pass of passes) {
+            let w = nw;
+            let h = nh;
+            if (w > pass.maxDim || h > pass.maxDim) {
+              const scale = pass.maxDim / Math.max(w, h);
+              w = Math.max(1, Math.round(w * scale));
+              h = Math.max(1, Math.round(h * scale));
+            }
+            const c = document.createElement("canvas");
+            c.width = w;
+            c.height = h;
+            const ctx = c.getContext("2d");
+            if (!ctx) break;
+            ctx.drawImage(img, 0, 0, w, h);
+            const candidate = c.toDataURL("image/jpeg", pass.quality);
+            if (candidate.startsWith("data:image/")) {
+              best = candidate;
+              if (candidate.length <= maxDataUrlLen) break;
+            }
           }
-          const c = document.createElement("canvas");
-          c.width = w;
-          c.height = h;
-          const ctx = c.getContext("2d");
-          if (!ctx) { resolve(""); return; }
-          ctx.drawImage(img, 0, 0, w, h);
-          resolve(c.toDataURL("image/jpeg", 0.85));
+          resolve(best);
         } catch {
           resolve("");
         }
@@ -484,18 +506,38 @@ async function addImageFilesToGroup(groupId: string, files: FileList | File[]): 
   lastRenderedShellHtml = "";
   render();
   try {
-    for (const f of list) {
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
       if (getGroupAttachmentEpoch(groupId) !== startEpoch) break;
       if (!snapshot?.groupChats.some((g) => g.id === groupId)) break;
-      if (getGroupAttachments(groupId).length >= 4) {
+      const liveNow = getGroupAttachments(groupId);
+      if (liveNow.length >= 4) {
         showToast(bi("单条消息最多附带 4 张图片", "Up to 4 images per message"), true);
         break;
       }
-      const att = await compressImageFileToAttachment(f);
+      const usedBytes = liveNow.reduce((acc, a) => acc + (a.sizeBytes || Math.round((a.dataUrl.length * 3) / 4)), 0);
+      const remainingBytes = MAX_GROUP_ATTACHMENTS_TOTAL_BYTES - usedBytes;
+      if (remainingBytes < 200_000) {
+        showToast(bi("多图附件总大小已接近 Muse 8MB 上限，请减少图片数量或先发送当前图片", "Attachments are near Muse's 8MB total limit"), true);
+        break;
+      }
+      const remainingSlots = Math.max(1, Math.min(4 - liveNow.length, list.length - i));
+      const perFileBudget = Math.max(450_000, Math.floor(remainingBytes / remainingSlots));
+      const att = await compressImageFileToAttachment(f, perFileBudget);
       if (!att) continue;
       if (!snapshot?.groupChats.some((g) => g.id === groupId)) break;
+      const liveAfterCompress = getGroupAttachments(groupId);
+      const liveUsedBytes = liveAfterCompress.reduce(
+        (acc, a) => acc + (a.sizeBytes || Math.round((a.dataUrl.length * 3) / 4)),
+        0
+      );
+      const attBytes = att.sizeBytes || Math.round((att.dataUrl.length * 3) / 4);
+      if (liveUsedBytes + attBytes > MAX_GROUP_ATTACHMENTS_TOTAL_BYTES) {
+        showToast(bi("多图附件总大小超过 Muse 8MB 上限，已跳过该图片", "Attachments exceed Muse's 8MB total limit; skipped"), true);
+        continue;
+      }
       const merged = mergeCompressedAttachment({
-        liveAttachments: getGroupAttachments(groupId),
+        liveAttachments: liveAfterCompress,
         startEpoch,
         currentEpoch: getGroupAttachmentEpoch(groupId),
         incoming: att,
@@ -1317,7 +1359,7 @@ function renderTopBar(): string {
   const hasSidebar = sectionHasSidebar(sec);
   const upd = snapshot.updateState;
 
-  let updateBtnHtml = "";
+  let updateBtnHtml = `<button class="version-pill" id="btn-open-update-modal" data-no-drag="1" title="${bi("查看版本更新与 GitHub 仓库", "Check updates & GitHub repo")}">v${esc(snapshot.appVersion)}</button>`;
   if (upd?.status === "downloading" || upd?.status === "installing") {
     const pct = Math.round((upd.progress || 0) * 100);
     updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} ${t("updating", languagePref)} ${pct}%</button>`;
@@ -1356,6 +1398,7 @@ function renderTopBar(): string {
           <div class="brand-mark">${BRAND_LOGO_SVG}</div>
           <span class="brand-name">Muse Switcher</span>
         </div>
+        ${updateBtnHtml}
       </div>
 
       <nav class="topbar-nav" data-no-drag="1">
@@ -1390,7 +1433,6 @@ function renderTopBar(): string {
       </nav>
 
       <div class="topbar-right">
-        ${updateBtnHtml}
         ${snapshot.accounts.length > 1 ? `<button class="top-icon-btn ${isSplitViewActive() ? "active" : ""}" id="btn-toggle-split-view" data-no-drag="1" title="${bi(`双号分屏对照 (${modKeyLabel()}⇧\\)`, `Split View (${modKeyLabel()}Shift+\\)`)}">${ICO.columns}</button>` : ""}
         <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
         <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
@@ -2399,11 +2441,21 @@ function renderGroupStage(): string {
             if (museMembers.length === 0) {
               return `<span class="badge ok" title="${bi("外部 API / CLI 成员自带独立对话上下文", "External API / CLI members use isolated chat context")}">${ICO.shield} ${bi("独立上下文", "Isolated Context")}</span>`;
             }
-            const boundSet = new Set(
-              (g.threadBindings ?? [])
-                .filter((b) => b.member?.kind === "muse" && Boolean(b.threadUrl?.trim()))
-                .map((b) => b.member.id)
-            );
+            const boundSet = new Set<string>();
+            const rawBindings = g.threadBindings as typeof g.threadBindings | Record<string, string> | undefined;
+            if (Array.isArray(rawBindings)) {
+              for (const b of rawBindings) {
+                if (b?.member?.kind === "muse" && Boolean(b.threadUrl?.trim())) {
+                  boundSet.add(b.member.id);
+                }
+              }
+            } else if (rawBindings && typeof rawBindings === "object") {
+              for (const [k, url] of Object.entries(rawBindings)) {
+                if (typeof url === "string" && url.trim() && k.startsWith("muse:")) {
+                  boundSet.add(k.slice(5));
+                }
+              }
+            }
             const boundCount = museMembers.filter((m) => boundSet.has(m.id)).length;
             const totalMuse = museMembers.length;
             const allBound = boundCount === totalMuse;
@@ -2954,7 +3006,6 @@ function renderSettingsStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const st = snapshot.settings;
   const upd = snapshot.updateState;
-  const isChecking = upd?.status === "checking";
   const isUpdating = upd?.status === "downloading" || upd?.status === "installing";
   const pct = Math.round((upd?.progress || 0) * 100);
 
@@ -2969,50 +3020,19 @@ function renderSettingsStage(): string {
               <h1>${t("settingsTitle", languagePref)}</h1>
               <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
             </div>
+            <div class="field-row">
+              <button class="btn sm ${upd?.hasUpdate || isUpdating ? "primary" : ""}" id="btn-open-update-modal-settings">
+                ${
+                  isUpdating
+                    ? `${ICO.download} ${bi(`更新中 ${pct}%`, `Updating ${pct}%`)}`
+                    : upd?.hasUpdate
+                      ? `${ICO.download} ${bi(`升级 v${esc(upd.latestVersion || "")}`, `Update v${esc(upd.latestVersion || "")}`)}`
+                      : `${ICO.sparkles} ${bi("版本与更新中心", "Updates")}`
+                }
+              </button>
+            </div>
           </div>
           ${noticeHtml}
-
-          <div class="panel-card">
-            <div class="panel-card-head">
-              <div>
-                <div class="panel-card-title">
-                  ${ICO.sparkles} Software updates & auto-upgrade
-                  <span class="badge muted">Current v${esc(snapshot.appVersion)}</span>
-                  ${
-                    upd?.hasUpdate && upd.latestVersion
-                      ? `<span class="badge">New version v${esc(upd.latestVersion)}</span>`
-                      : upd?.status === "up_to_date"
-                        ? `<span class="badge ok">Up to date</span>`
-                        : ""
-                  }
-                </div>
-                <div class="panel-card-desc">${esc(upd?.message || "Check GitHub Releases for new versions, with one-click download, automatic replacement, and restart.")}</div>
-              </div>
-              <div class="field-row">
-                <button class="btn sm" id="btn-check-updates" ${isChecking || isUpdating ? "disabled" : ""}>${ICO.refresh} ${isChecking ? "Checking…" : "Check for updates"}</button>
-                ${
-                  upd?.hasUpdate
-                    ? `<button class="btn sm primary" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>${ICO.download} ${isUpdating ? `Updating ${pct}%` : "Update automatically now"}</button>`
-                    : ""
-                }
-              </div>
-            </div>
-            ${
-              isUpdating
-                ? `<div class="update-banner">
-                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd?.message || "Updating…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
-                    <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
-                  </div>`
-                : ""
-            }
-            <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px">
-              <div>
-                <strong>Check for updates on launch</strong>
-                <small>Silently checks GitHub Releases in the background and shows a subtle notice in the top bar when an update is available.</small>
-              </div>
-              <input type="checkbox" class="switch" id="set-auto-updates" ${st.autoCheckUpdates !== false ? "checked" : ""} />
-            </div>
-          </div>
 
 
           <div class="panel-card">
@@ -3492,18 +3512,20 @@ function renderModal(): string {
       <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
-            <span>Software update · Muse Switcher</span>
+            <span>${bi("版本与更新中心 · Muse Switcher", "Updates · Muse Switcher")}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="field-row" style="flex-wrap:wrap">
-              <span class="badge muted">Current v${esc(snapshot.appVersion)}</span>
+              <span class="badge muted">${bi("当前", "Current")} v${esc(snapshot.appVersion)}</span>
               ${
                 upd?.latestVersion
-                  ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">Latest v${esc(upd.latestVersion)}</span>`
-                  : ""
+                  ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">${upd.hasUpdate ? bi("发现新版本", "New") : bi("已是最新", "Latest")} v${esc(upd.latestVersion)}</span>`
+                  : upd?.status === "up_to_date"
+                    ? `<span class="badge ok">${bi("已是最新", "Up to date")}</span>`
+                    : ""
               }
-              ${upd?.assetSize ? `<span class="hint-text">Installer is about ${esc(formatBytes(upd.assetSize))}</span>` : ""}
+              ${upd?.assetSize ? `<span class="hint-text">${bi("安装包约", "Size")} ${esc(formatBytes(upd.assetSize))}</span>` : ""}
             </div>
             ${upd?.releaseTitle ? `<div style="font-weight:700;font-size:14px">${esc(upd.releaseTitle)}</div>` : ""}
             ${
@@ -3518,26 +3540,43 @@ function renderModal(): string {
                       <div>${esc(upd.message || "Network connection interrupted, download incomplete")}</div>
                       <div class="err-tip">Click "Retry auto-update" below to retry automatically via the compatibility channel; if the network is still limited, click "Go to GitHub" to download the installer manually and install it by overwriting.</div>
                     </div>`
-                  : `<div class="hint-text">${esc(upd?.message || "")}</div>`
+                  : `<div class="hint-text">${esc(upd?.message || bi("点击下方「检查更新」即可从 GitHub Releases 获取最新版本。", "Click Check for Updates to fetch the latest GitHub Release."))}</div>`
             }
             ${
               upd?.releaseNotes
                 ? `<div class="release-notes-box" data-no-i18n="1">${esc(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
                 : ""
             }
+            <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
+              <div>
+                <strong>${bi("启动时自动检查更新", "Auto-check updates on launch")}</strong>
+                <small>${bi("有新版本时在左上角版本号处自动高亮提示", "Highlights the top-left version badge when a new release is ready")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-auto-updates" ${snapshot.settings.autoCheckUpdates !== false ? "checked" : ""} />
+            </div>
+            <div class="update-repo-card">
+              <div class="update-repo-copy">
+                <strong>${ICO.github} ${bi("Muse Switcher 完全免费开源", "Muse Switcher is free & open source")}</strong>
+                <span>${bi("源码与发行版都在 GitHub 仓库，问题与建议欢迎提 Issue。", "Source code and releases live in the GitHub repo; bug reports and ideas are welcome as Issues.")}</span>
+              </div>
+              <div class="update-repo-actions">
+                <button class="btn sm" data-open-url="${GITHUB_REPO_URL}">${ICO.github} ${bi("查看 GitHub 仓库", "View on GitHub")}</button>
+                <button class="btn xs ghost" data-open-url="${GITHUB_ISSUE_URL}">${bi("提建议 / 报 Bug", "Feedback")}</button>
+              </div>
+            </div>
           </div>
           <div class="modal-foot">
             ${
               upd?.releaseUrl
-                ? `<button class="btn" id="btn-open-release-url">Go to GitHub</button>`
+                ? `<button class="btn" id="btn-open-release-url">${bi("查看 Release", "View Release")}</button>`
                 : ""
             }
             ${
               upd?.hasUpdate && upd.downloadUrl
                 ? `<button class="btn" id="btn-dismiss-update-later" ${isBusy ? "disabled" : ""}>Later</button>
                    <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "Updating…" : upd.status === "error" ? "Retry auto-update" : "Update automatically & restart now"}</button>`
-                : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} Check again</button>
-                   <button class="btn primary" id="btn-cancel-modal">Got it</button>`
+                : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} ${bi("检查更新", "Check Updates")}</button>
+                   <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>`
             }
           </div>
         </div>

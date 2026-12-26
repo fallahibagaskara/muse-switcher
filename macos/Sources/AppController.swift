@@ -5192,7 +5192,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let errText = sideChatFailReason.isEmpty
           ? "Dedicated side-chat isolation check failed; sending was blocked to avoid polluting the main chat"
           : sideChatFailReason
-        updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some(errText), persist: true, expectedMsgGen: expectedMsgGen)
+        let failStatus = (errText.contains("login has expired") || errText.contains("登录态已失效")) ? "needs_auth" : "error"
+        updateMsg(groupId: groupId, msgId: msgId, status: failStatus, error: .some(errText), persist: true, expectedMsgGen: expectedMsgGen)
         return nil
       }
       let jobId = "job_\(UUID().uuidString.prefix(8))"

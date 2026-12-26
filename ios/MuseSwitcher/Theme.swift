@@ -451,6 +451,7 @@ enum AppLocalization {
         "Manage accounts: reorder, rename or delete": "Kelola akun: urutkan, ganti nama, atau hapus",
         "Search accounts by name or email": "Cari akun berdasarkan nama atau email",
         "Clear search": "Hapus pencarian",
+        "Show all accounts": "Tampilkan semua akun",
         "Open account": "Buka akun",
         "Dedicated proxy…": "Proxy khusus…",
         "Reorder accounts": "Urutkan akun",
