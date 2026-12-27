@@ -1110,6 +1110,37 @@ class MainActivity : Activity() {
         col.addView(head)
         col.addView(ui.spacer(16))
 
+        // v1.8.10 farewell banner: Muse Switcher is frozen,
+        // SwitchShelf is the successor. Always visible under the
+        // header; the button opens the SwitchShelf latest release
+        // page in the system browser.
+        val bannerCol = ui.column()
+        bannerCol.addView(ui.label(
+            "Muse Switcher is now SwitchShelf", 17f, Color.WHITE, true))
+        bannerCol.addView(ui.spacer(4))
+        bannerCol.addView(ui.label(
+            "This is the final Muse Switcher release. Development continues in SwitchShelf by Fallahi Bagaskara — macOS, Windows, Linux, iOS and Android, with per-account proxy for AI, social and Google accounts. Export a backup here (Settings, Backup, Export) and import it in SwitchShelf; all accounts come with you.", 14f, Color.WHITE))
+        bannerCol.addView(ui.spacer(10))
+        val bannerBtn = ui.label(
+            "Download SwitchShelf", 15f, Color.rgb(29, 78, 216), semibold = true)
+        bannerBtn.background = ui.rounded(Color.WHITE, 100)
+        bannerBtn.setPadding(ui.dp(16), ui.dp(9), ui.dp(16), ui.dp(9))
+        bannerBtn.isClickable = true
+        bannerBtn.setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/fallahibagaskara/switchshelf/releases/latest")))
+            } catch (e: Exception) {
+                // No browser installed; nothing else sensible to do.
+            }
+        }
+        bannerCol.addView(bannerBtn, ui.lp(ui.wrap))
+        val bannerCard = ui.cardView(bannerCol)
+        bannerCard.background = ui.rounded(Color.rgb(37, 99, 235), 16)
+        bannerCard.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16))
+        col.addView(bannerCard)
+        col.addView(ui.spacer(16))
+
         if (store.accounts.isEmpty()) {
             val empty = ui.column()
             empty.gravity = Gravity.CENTER_HORIZONTAL

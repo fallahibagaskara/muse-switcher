@@ -322,6 +322,9 @@ func L(_ en: String) -> String {
 enum AppLocalization {
     static let indonesian: [String: String] = [
         "Search messages": "Cari pesan",
+        "Muse Switcher is now SwitchShelf": "Muse Switcher sekarang jadi SwitchShelf",
+        "This is the final Muse Switcher release. Development continues in SwitchShelf by Fallahi Bagaskara — macOS, Windows, Linux, iOS and Android, with per-account proxy for AI, social and Google accounts. Export a backup here (Settings, Backup, Export) and import it in SwitchShelf; all accounts come with you.": "Ini rilis terakhir Muse Switcher. Pengembangan berlanjut di SwitchShelf oleh Fallahi Bagaskara — macOS, Windows, Linux, iOS dan Android, dengan proxy per akun untuk akun AI, sosial dan Google. Export backup di sini (Pengaturan, Backup, Export) lalu impor di SwitchShelf; semua akun ikut pindah.",
+        "Opens the SwitchShelf download page in Safari": "Membuka halaman download SwitchShelf di Safari",
         "Health check": "Cek kesehatan",
         "Could not return to this group's dedicated side chat, so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again.": "Tidak bisa kembali ke side chat khusus grup ini, jadi tidak ada yang terkirim — kalau dikirim akan masuk ke chat utama. Buka akunnya, panaskan halamannya, lalu coba lagi.",
         "The dedicated side chat could not be confirmed (the page may still be loading), so nothing was sent — sending would have landed in the main chat. Open the account, warm up the page, then try again.": "Side chat khusus belum bisa dipastikan (halaman mungkin masih loading), jadi tidak ada yang terkirim — kalau dikirim akan masuk ke chat utama. Buka akunnya, panaskan halamannya, lalu coba lagi.",

@@ -488,6 +488,8 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 16) {
                 header
                     .padding(.horizontal, 16)
+                switchShelfBanner
+                    .padding(.horizontal, 16)
                 if store.accounts.isEmpty {
                     emptyState
                         .padding(.horizontal, 16)
@@ -698,6 +700,46 @@ struct DashboardView: View {
 
     /// Compact update chip; iOS cannot install the update itself,
     /// so tapping opens the release page in Safari.
+
+    /// v1.8.10 farewell banner: Muse Switcher is frozen, SwitchShelf
+    /// is the successor. Always visible under the header; the button
+    /// opens the SwitchShelf latest release page in Safari.
+    private var switchShelfBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("Muse Switcher is now SwitchShelf"))
+                .font(.headline)
+                .foregroundStyle(.white)
+            Text(L("This is the final Muse Switcher release. Development continues in SwitchShelf by Fallahi Bagaskara — macOS, Windows, Linux, iOS and Android, with per-account proxy for AI, social and Google accounts. Export a backup here (Settings, Backup, Export) and import it in SwitchShelf; all accounts come with you."))
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.92))
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                if let url = URL(string: "https://github.com/fallahibagaskara/switchshelf/releases/latest") {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Text(L("Download SwitchShelf"))
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Color.blue)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Color.white))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(L("Opens the SwitchShelf download page in Safari"))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color(red: 0.11, green: 0.31, blue: 0.85),
+                             Color(red: 0.15, green: 0.39, blue: 0.92)],
+                    startPoint: .leading, endPoint: .trailing))
+        )
+    }
+
     private func updateChip(_ update: UpdateChecker.AvailableUpdate) -> some View {
         HStack(spacing: 10) {
             Button {

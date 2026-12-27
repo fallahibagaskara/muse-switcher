@@ -102,6 +102,10 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.10 (final release)
+
+- **Farewell announcement** — Muse Switcher is frozen; [SwitchShelf](https://github.com/fallahibagaskara/switchshelf/releases/latest) by Fallahi Bagaskara is the successor on macOS, Windows, Linux, iOS and Android. All four platforms now show a banner with a Download SwitchShelf button. Export a backup here (Settings, Backup, Export) and import it in SwitchShelf; all accounts come with you.
+
 ### New in v1.8.9
 
 - **Search empty-state fix (iOS + Android)** — a search with no matches

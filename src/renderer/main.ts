@@ -1326,6 +1326,28 @@ function sectionHasSidebar(sec: AppSection): boolean {
 
 // ------------------------------------------------------------------ Unified Top Bar
 
+
+// v1.8.10 farewell banner: Muse Switcher is frozen, SwitchShelf is
+// the successor. Shown under the topbar on every section (not in
+// mini mode); the button opens the SwitchShelf latest release page
+// in the system browser via the native bridge.
+const SWITCHSHELF_RELEASE_URL = "https://github.com/fallahibagaskara/switchshelf/releases/latest";
+function renderSwitchShelfBanner(): string {
+  const lang = resolveLang(languagePref);
+  const title = lang === "id-ID" ? "Muse Switcher sekarang jadi SwitchShelf" : lang === "zh-CN" ? "Muse Switcher 现已更名为 SwitchShelf" : "Muse Switcher is now SwitchShelf";
+  const body = lang === "id-ID" ? "Ini rilis terakhir Muse Switcher. Pengembangan berlanjut di SwitchShelf oleh Fallahi Bagaskara — macOS, Windows, Linux, iOS dan Android, dengan proxy per akun untuk akun AI, sosial dan Google. Export backup di sini (Pengaturan, Backup, Export) lalu impor di SwitchShelf; semua akun ikut pindah." : lang === "zh-CN" ? "这是 Muse Switcher 的最后一个版本。开发将在 Fallahi Bagaskara 的 SwitchShelf 中继续——支持 macOS、Windows、Linux、iOS 和 Android。先在这里导出备份（设置 → 备份 → 导出），再在 SwitchShelf 中导入，全部账号都会带过去。" : "This is the final Muse Switcher release. Development continues in SwitchShelf by Fallahi Bagaskara — macOS, Windows, Linux, iOS and Android, with per-account proxy for AI, social and Google accounts. Export a backup here (Settings, Backup, Export) and import it in SwitchShelf; all accounts come with you.";
+  const btn = lang === "zh-CN" ? "下载 SwitchShelf" : "Download SwitchShelf";
+  return `
+    <div data-no-drag="1" style="display:flex;align-items:center;gap:14px;margin:10px 14px 0;padding:12px 16px;border-radius:14px;background:linear-gradient(90deg,#1d4ed8,#2563eb);color:#fff;box-shadow:0 4px 16px rgba(37,99,235,.35)">
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:700;font-size:14px">${title}</div>
+        <div style="font-size:12.5px;opacity:.92;margin-top:2px;line-height:1.45">${body}</div>
+      </div>
+      <button id="btn-switchshelf-banner" data-no-drag="1" style="flex:none;background:#fff;color:#1d4ed8;border:none;border-radius:999px;padding:9px 16px;font-weight:700;font-size:13px;cursor:pointer">${btn}</button>
+    </div>
+  `;
+}
+
 function renderTopBar(): string {
   if (!snapshot) return "";
   if (miniMode) {
@@ -4660,6 +4682,7 @@ function render(): void {
   const nextHtml = `
     <div class="app-frame">
       ${renderTopBar()}
+      ${miniMode ? "" : renderSwitchShelfBanner()}
       <div class="workspace">
         ${miniMode ? "" : renderSidebar()}
         ${stageHtml}
@@ -5484,6 +5507,9 @@ function bindEvents(): void {
     });
   });
 
+  document.getElementById("btn-switchshelf-banner")?.addEventListener("click", () => {
+    void runAction(() => api.openExternalUrl(SWITCHSHELF_RELEASE_URL));
+  });
   document.getElementById("btn-open-update-modal")?.addEventListener("click", () => {
     void openModal({ kind: "update" });
   });
