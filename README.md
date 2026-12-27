@@ -1,3 +1,6 @@
+> ## Muse Switcher has moved to SwitchShelf
+> This repo is frozen and will be archived. Development continues in SwitchShelf by Fallahi Bagaskara: https://github.com/fallahibagaskara/switchshelf — export a backup here (Settings > Backup > Export) and import it in SwitchShelf.
+
 # Muse Switcher — Native macOS, Windows, iOS & Android Multi-Account Client for Meta Muse (`muse.ai`)
 
 > **Fork notice:** This is a fork of [lucaisgrowing/muse-switcher](https://github.com/lucaisgrowing/muse-switcher), MIT licensed, and the original repository and its authors are credited in full; see [`LICENSE`](./LICENSE). Upstream built the desktop clients (macOS + Windows), quota tracking, desktop group chats, Phone Link / Muse Relay, `SKILL.md` tools, plugins, WebDAV/encrypted sync, per-account proxies, and auto-update. This fork is **English-first** and adds a dashboard home, plain cookie backup, native iOS and Android apps, and one shared version/release across all four platforms — details in [What's added in this fork](#whats-added-in-this-fork) below.
